@@ -1,0 +1,89 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background-color: #f7f5f0;
+  /* 緯度経度風グリッド: 細線 + 少し太い線を重ねる */
+  background-image:
+    linear-gradient(to right, rgba(229, 224, 213, 0.55) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(229, 224, 213, 0.55) 1px, transparent 1px),
+    linear-gradient(to right, #e5e0d5 1px, transparent 1px),
+    linear-gradient(to bottom, #e5e0d5 1px, transparent 1px);
+  background-size:
+    28px 28px,
+    28px 28px,
+    140px 140px,
+    140px 140px;
+  color: #1c1f1d;
+  font-family: 'Noto Sans JP', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 文房具・計器のようなソリッドなボタン */
+.btn-solid {
+  border: 1px solid #1b4332;
+  border-bottom-width: 3px;
+  border-radius: 6px;
+  transition:
+    background-color 0.12s ease,
+    transform 0.05s ease;
+}
+.btn-solid:active {
+  transform: translateY(1px);
+  border-bottom-width: 2px;
+}
+
+.btn-ghost {
+  border: 1px solid #d6d0c4;
+  border-bottom-width: 3px;
+  border-radius: 6px;
+  background: #ffffff;
+  transition:
+    background-color 0.12s ease,
+    transform 0.05s ease;
+}
+.btn-ghost:active {
+  transform: translateY(1px);
+  border-bottom-width: 2px;
+}
+
+.card {
+  background: #ffffff;
+  border: 1px solid #d6d0c4;
+  border-radius: 6px;
+}
+
+/* 赤シートのスライド */
+.redsheet-cover {
+  transition: transform 0.28s ease, opacity 0.28s ease;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.slide-in {
+  animation: slideDown 0.18s ease both;
+}
+
+@keyframes popIn {
+  0% {
+    transform: scale(0.92);
+  }
+  60% {
+    transform: scale(1.04);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.pop-in {
+  animation: popIn 0.22s ease both;
+}
