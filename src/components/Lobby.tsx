@@ -90,35 +90,7 @@ export default function Lobby({ units, playerName, onBack }: Props) {
   const [includeOrdering, setIncludeOrdering] = useState(false);
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
-  const [publicRooms, setPublicRooms] = useState<PublicRoom[]>(() => [
-    {
-      code: 'AB3K',
-      host: DIFF_BOTS.strong.name,
-      rangeLabel: '全範囲',
-      range: 'all',
-      count: 10,
-      rule: 'normal',
-      members: 3,
-    },
-    {
-      code: 'X7Q2',
-      host: DIFF_BOTS.normal.name,
-      rangeLabel: units[units.length - 1]?.unitTitle ?? '全範囲',
-      range: units[units.length - 1]?.unitId ?? 'all',
-      count: 5,
-      rule: 'final_double',
-      members: 2,
-    },
-    {
-      code: 'M9ZD',
-      host: DIFF_BOTS.weak.name,
-      rangeLabel: units[0]?.unitTitle ?? '全範囲',
-      range: units[0]?.unitId ?? 'all',
-      count: 10,
-      rule: 'two_miss',
-      members: 4,
-    },
-  ]);
+  const [publicRooms, setPublicRooms] = useState<PublicRoom[]>([]);
 
   // 対戦状態
   const [bQuestions, setBQuestions] = useState<Question[]>([]);
@@ -321,17 +293,18 @@ export default function Lobby({ units, playerName, onBack }: Props) {
       else if (newBMiss >= 2) elim = 'bot';
     }
     if (elim) setEliminated(elim);
+    // 解説を読んでから「次へ」ボタンで進む（自動では進まない）
+  };
 
-    later(() => {
-      if (elim || bIdx + 1 >= bQuestions.length) {
-        setPhase('result');
-      } else {
-        resolvedIdxRef.current = -1;
-        const nextIdx = bIdx + 1;
-        setBIdx(nextIdx);
-        resetQuestionState(bQuestions[nextIdx]);
-      }
-    }, 2400);
+  const nextQuestion = () => {
+    if (eliminated || bIdx + 1 >= bQuestions.length) {
+      setPhase('result');
+    } else {
+      resolvedIdxRef.current = -1;
+      const nextIdx = bIdx + 1;
+      setBIdx(nextIdx);
+      resetQuestionState(bQuestions[nextIdx]);
+    }
   };
 
   const maybeResolve = () => {
@@ -639,12 +612,46 @@ export default function Lobby({ units, playerName, onBack }: Props) {
             <span>{botSel ? `${bot.name}: 解答済み` : `${bot.name}: 考え中...`}</span>
           </div>
           {qPhase === 'reveal' && (
-            <p className="slide-in mt-3 rounded-card border border-cardline bg-paper p-3 text-sm font-bold">
-              {playerCorrectRef.current
-                ? '正解です。次の問題へ進みます。'
-                : '不正解です。次の問題へ進みます。'}{' '}
-              振り返りはリザルト画面で確認できます。
-            </p>
+            <div className="slide-in mt-4">
+              <p
+                className={`rounded-card border p-3 text-sm font-bold ${
+                  playerCorrectRef.current
+                    ? 'border-correct bg-correct/10 text-correct'
+                    : 'border-wrong bg-wrong/10 text-wrong'
+                }`}
+              >
+                {playerCorrectRef.current ? '正解です' : '不正解です'}
+                <span className="ml-2 font-mono text-xs text-sub">
+                  あなた +{results[results.length - 1]?.playerPoints ?? 0}pt / {bot.name} +
+                  {results[results.length - 1]?.botPoints ?? 0}pt
+                </span>
+              </p>
+              {!isOrdering ? (
+                <OptionExplanations
+                  question={currentQ}
+                  displayOptions={displayOptions}
+                  selectedOptionId={playerSel}
+                />
+              ) : (
+                <div className="card mt-3 p-3">
+                  <p className="text-sm font-bold">
+                    正しい順序:{' '}
+                    {(currentQ.correctOrder ?? [])
+                      .map((id, j) => `${j + 1}. ${currentQ.options.find((o) => o.id === id)?.text ?? id}`)
+                      .join(' / ')}
+                  </p>
+                  {currentQ.explanation && (
+                    <p className="mt-1 text-sm leading-relaxed text-sub">{currentQ.explanation}</p>
+                  )}
+                </div>
+              )}
+              <button
+                onClick={nextQuestion}
+                className="btn-solid mt-3 w-full bg-primary py-2.5 font-bold text-white hover:bg-primaryhover"
+              >
+                {eliminated || isFinal ? '結果を見る' : '次の問題へ'}
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -867,6 +874,11 @@ export default function Lobby({ units, playerName, onBack }: Props) {
               公開ルーム一覧
             </h3>
             <p className="mb-3 text-xs text-sub">コード入力なしで、そのまま参加できます。参加するとそのルームの設定が適用されます。</p>
+            {publicRooms.length === 0 && (
+              <p className="rounded-card border border-cardline bg-paper px-3 py-2.5 text-sm text-sub">
+                現在公開中のルームはありません。「公開ルームを作成」すると、ここに表示されます。
+              </p>
+            )}
             <div className="flex flex-col gap-2">
               {publicRooms.map((room) => (
                 <div
