@@ -27,6 +27,34 @@ function write(key: string, value: unknown) {
   }
 }
 
+/**
+ * 初期データの誤り修正マップ（問題ID -> 正しい問題文）。
+ * 保存済みデータにも自動で適用され、ユーザーが追加した単元には影響しない。
+ */
+const QUESTION_TEXT_FIXES: Record<string, string> = {
+  q21_04: '次の国々を、世界の米の生産量が多い順に1位から並べ替えなさい。',
+  q21_08: '世界の豚の飼育頭数が多い国を、1位から順に並べ替えなさい。',
+  q22_04: '世界の漁獲量トップになった国を、時代の古い順に並べ替えなさい。',
+  q24_04: '原油を加熱して分留する際、蒸留塔の上から順に取り出される石油製品を並べ替えなさい。',
+  q24_08: '日本のLNG（液化天然ガス）の輸入相手国を、輸入割合が大きい順に1位から並べ替えなさい。',
+};
+
+function repairQuestionTexts(units: Unit[]): { units: Unit[]; changed: boolean } {
+  let changed = false;
+  const repaired = units.map((unit) => ({
+    ...unit,
+    questions: unit.questions.map((q) => {
+      const fixed = QUESTION_TEXT_FIXES[q.id];
+      if (fixed && q.questionText !== fixed) {
+        changed = true;
+        return { ...q, questionText: fixed };
+      }
+      return q;
+    }),
+  }));
+  return { units: repaired, changed };
+}
+
 export const store = {
   getPlayerName(): string {
     return read<string>(KEYS.playerName, '');
@@ -36,7 +64,11 @@ export const store = {
   },
   getUnits(): Unit[] {
     const saved = read<Unit[] | null>(KEYS.units, null);
-    if (saved && Array.isArray(saved) && saved.length > 0) return saved;
+    if (saved && Array.isArray(saved) && saved.length > 0) {
+      const { units, changed } = repairQuestionTexts(saved);
+      if (changed) write(KEYS.units, units);
+      return units;
+    }
     return initialUnits;
   },
   setUnits(units: Unit[]) {

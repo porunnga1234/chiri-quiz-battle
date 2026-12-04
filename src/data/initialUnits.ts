@@ -279,7 +279,7 @@ export const initialUnits: Unit[] = [
 {
 "id": "q21_04",
 "type": "ordering",
-"questionText": "次の国々を、世界のに1位から並べ替えなさい。",
+"questionText": "次の国々を、世界の米の生産量が多い順に1位から並べ替えなさい。",
 "correctOrder": ["opt_1", "opt_2", "opt_3", "opt_4"],
 "options": [
 { "id": "opt_1", "text": "中国（約26.9%）"},
@@ -379,7 +379,7 @@ export const initialUnits: Unit[] = [
 {
 "id": "q21_08",
 "type": "ordering",
-"questionText": "世界のを、1位から順に並べ替えなさい。",
+"questionText": "世界の豚の飼育頭数が多い国を、1位から順に並べ替えなさい。",
 "correctOrder": ["opt_1", "opt_2", "opt_3", "opt_4"],
 "options": [
 { "id": "opt_1", "text": "中国（約46.2%）"},
@@ -487,7 +487,7 @@ export const initialUnits: Unit[] = [
 {
 "id": "q22_04",
 "type": "ordering",
-"questionText": "世界の漁獲量トップになった国を、に並べ替えなさい。",
+"questionText": "世界の漁獲量トップになった国を、時代の古い順に並べ替えなさい。",
 "correctOrder": ["opt_1", "opt_2", "opt_3"],
 "options": [
 { "id": "opt_1", "text": "ペルー（1960年代）"},
@@ -863,7 +863,7 @@ export const initialUnits: Unit[] = [
 {
 "id": "q24_04",
 "type": "ordering",
-"questionText": "原油を加熱して分留する際、で取り出される石油製品を上から順に並べ替えなさい。",
+"questionText": "原油を加熱して分留する際、蒸留塔の上から順に取り出される石油製品を並べ替えなさい。",
 "correctOrder": ["opt_1", "opt_2", "opt_3", "opt_4"],
 "options": [
 { "id": "opt_1", "text": "LPガス（35℃以下）"},
@@ -963,7 +963,7 @@ export const initialUnits: Unit[] = [
 {
 "id": "q24_08",
 "type": "ordering",
-"questionText": "日本のを、輸入割合が大きい順に1位から並べ替えなさい。",
+"questionText": "日本のLNG（液化天然ガス）の輸入相手国を、輸入割合が大きい順に1位から並べ替えなさい。",
 "correctOrder": ["opt_1", "opt_2", "opt_3", "opt_4"],
 "options": [
 { "id": "opt_1", "text": "オーストラリア（約41.6%）"},
