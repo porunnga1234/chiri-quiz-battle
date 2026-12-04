@@ -1,8 +1,8 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getDatabase, type Database } from 'firebase/database';
 
-// Firebase 接続設定（chirimaster-8170e）
+// Firebase 接続設定（chirimaster-8170e / Realtime Database）
 // 未設定・空欄の場合はアプリを落とさず、CPU練習対戦モードへフォールバックする。
 const firebaseConfig = {
   apiKey: 'AIzaSyB1jtYewZmcvmQsWToC38qyf4IbPGZCIbg',
@@ -12,20 +12,22 @@ const firebaseConfig = {
   messagingSenderId: '503602349557',
   appId: '1:503602349557:web:f96446cd52e88a4aa0ccbc',
   measurementId: 'G-2BSZ812KBM',
+  databaseURL:
+    'https://chirimaster-8170e-default-rtdb.asia-southeast1.firebasedatabase.app',
 };
 
 export const isFirebaseConfigured = Boolean(
-  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.databaseURL,
 );
 
 let app: FirebaseApp | null = null;
-let db: Firestore | null = null;
+let rtdb: Database | null = null;
 let auth: Auth | null = null;
 
 if (isFirebaseConfigured) {
   try {
     app = initializeApp(firebaseConfig);
-    db = getFirestore(app);
+    rtdb = getDatabase(app);
     auth = getAuth(app);
   } catch (error) {
     console.warn(
@@ -33,7 +35,7 @@ if (isFirebaseConfigured) {
       error,
     );
     app = null;
-    db = null;
+    rtdb = null;
     auth = null;
   }
 } else {
@@ -42,4 +44,4 @@ if (isFirebaseConfigured) {
   );
 }
 
-export { db, auth };
+export { rtdb, auth };

@@ -1,0 +1,1 @@
+{"rules":{"rooms":{"$roomId":{"messages":{"$messageId":{".validate":"newData.child('text').isString() && newData.child('text').val().length <= 100"}}},".read":true,".write":true}}}

@@ -17,22 +17,17 @@ import {
   Wifi,
 } from 'lucide-react';
 import {
-  addDoc,
-  collection,
-  deleteDoc,
-  deleteField,
-  doc,
-  getDoc,
-  onSnapshot,
-  orderBy,
-  query,
+  get,
+  onValue,
+  push,
+  ref,
+  remove,
   serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
+  set,
+  update,
+} from 'firebase/database';
 import type { Question, Unit } from '../types';
-import { db } from '../lib/firebase';
+import { rtdb } from '../lib/firebase';
 import { makeRoomCode, shuffle } from '../lib/store';
 import OptionExplanations from './OptionExplanations';
 
@@ -72,7 +67,7 @@ interface RoomData {
   settings: RoomSettings;
   questionIds: string[];
   currentQuestionIndex: number;
-  questionStartedAt: { toMillis: () => number } | null;
+  questionStartedAt: number | null;
   players: Record<string, RoomPlayer>;
 }
 
@@ -117,15 +112,39 @@ function isCorrectAnswer(q: Question, answer: string | null): boolean {
   if (q.type === 'multiple_choice') return answer === q.correctOptionId;
   try {
     const picks = JSON.parse(answer) as string[];
-    return picks.every((id, i) => id === q.correctOrder?.[i]) && picks.length === (q.correctOrder?.length ?? 0);
+    return (
+      picks.length === (q.correctOrder?.length ?? 0) &&
+      picks.every((id, i) => id === q.correctOrder?.[i])
+    );
   } catch {
     return false;
   }
 }
 
+/** RTDB は配列をオブジェクトで返すことがあるため正規化する */
+function normalizeRoom(raw: Partial<RoomData> & { questionIds?: unknown }): RoomData {
+  const q = raw.questionIds;
+  const questionIds: string[] = Array.isArray(q)
+    ? (q as string[])
+    : q && typeof q === 'object'
+      ? (Object.values(q as Record<string, string>) ?? [])
+      : [];
+  return {
+    roomId: raw.roomId ?? '',
+    hostId: raw.hostId ?? '',
+    status: raw.status ?? 'waiting',
+    isPublic: raw.isPublic ?? false,
+    settings: raw.settings ?? { unitId: 'all', questionCount: 5, rule: 'normal' },
+    questionIds,
+    currentQuestionIndex: raw.currentQuestionIndex ?? 0,
+    questionStartedAt: raw.questionStartedAt ?? null,
+    players: raw.players ?? {},
+  };
+}
+
 export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const me = playerName.trim() || 'ゲスト';
-  const fdb = db;
+  const db = rtdb;
 
   // 作成用設定
   const [range, setRange] = useState<string>('all');
@@ -136,7 +155,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // ルーム状態（Firestore 同期）
+  // ルーム状態（RTDB 同期）
   const [roomId, setRoomId] = useState<string | null>(null);
   const [room, setRoom] = useState<RoomData | null>(null);
   const [pubRooms, setPubRooms] = useState<PubRoom[]>([]);
@@ -167,45 +186,41 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const myPlayer = room?.players[uid];
   const currentQId = room && room.status !== 'waiting' ? room.questionIds[room.currentQuestionIndex] : undefined;
   const currentQ = currentQId ? questionById.get(currentQId) : undefined;
-  const startedAtMs = room?.questionStartedAt?.toMillis() ?? null;
+  const startedAtMs = room?.questionStartedAt ?? null;
   const timeLeft = startedAtMs ? Math.max(0, QUESTION_TIME_MS / 1000 - (nowMs - startedAtMs) / 1000) : 15;
 
   /* ---------- 購読: 公開ルーム一覧 ---------- */
   useEffect(() => {
-    if (!fdb || roomId) return;
-    const q = query(
-      collection(fdb, 'rooms'),
-      where('isPublic', '==', true),
-      where('status', '==', 'waiting'),
-    );
-    const unsub = onSnapshot(
-      q,
+    if (!db || roomId) return;
+    const unsub = onValue(
+      ref(db, 'rooms'),
       (snap) => {
+        const val = (snap.val() ?? {}) as Record<string, RoomData>;
         setPubRooms(
-          snap.docs.map((d) => {
-            const data = d.data() as RoomData;
-            return {
-              code: d.id,
+          Object.entries(val)
+            .map(([code, data]) => ({ code, data: normalizeRoom(data) }))
+            .filter(({ data }) => data.isPublic && data.status === 'waiting')
+            .map(({ code, data }) => ({
+              code,
               hostName: data.players[data.hostId]?.name ?? '不明',
               rangeLabel: rangeLabelOf(data.settings.unitId),
               count: data.settings.questionCount,
               rule: data.settings.rule,
               members: Object.keys(data.players).length,
-            };
-          }),
+            })),
         );
       },
       () => setPubRooms([]),
     );
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fdb, roomId, units]);
+  }, [db, roomId, units]);
 
   /* ---------- 購読: ルーム本体 ---------- */
   useEffect(() => {
-    if (!fdb || !roomId) return;
-    const unsub = onSnapshot(
-      doc(fdb, 'rooms', roomId),
+    if (!db || !roomId) return;
+    const unsub = onValue(
+      ref(db, `rooms/${roomId}`),
       (snap) => {
         if (!snap.exists()) {
           setRoom(null);
@@ -213,7 +228,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
           setError('ルームが終了しました（ホストが退出しました）');
           return;
         }
-        setRoom(snap.data() as RoomData);
+        setRoom(normalizeRoom(snap.val() as RoomData));
       },
       (e) => {
         console.warn(e);
@@ -221,22 +236,20 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
       },
     );
     return unsub;
-  }, [fdb, roomId]);
+  }, [db, roomId]);
 
   /* ---------- 購読: チャット ---------- */
   useEffect(() => {
-    if (!fdb || !roomId) return;
-    const q = query(collection(fdb, 'rooms', roomId, 'messages'), orderBy('createdAt', 'asc'));
-    const unsub = onSnapshot(q, (snap) => {
-      setMessages(
-        snap.docs.map((d) => {
-          const data = d.data() as Omit<ChatMsg, 'id'>;
-          return { id: d.id, ...data };
-        }),
-      );
+    if (!db || !roomId) return;
+    const unsub = onValue(ref(db, `rooms/${roomId}/messages`), (snap) => {
+      const val = (snap.val() ?? {}) as Record<string, Omit<ChatMsg, 'id'>>;
+      const list = Object.entries(val)
+        .map(([id, m]) => ({ id, ...m }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      setMessages(list);
     });
     return unsub;
-  }, [fdb, roomId]);
+  }, [db, roomId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -261,7 +274,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
 
   /* ---------- 正誤判定フェーズ（全員解答 or 時間切れ） ---------- */
   useEffect(() => {
-    if (!fdb || !room || room.status !== 'playing' || !roomId) return;
+    if (!db || !room || room.status !== 'playing' || !roomId) return;
     const idx = room.currentQuestionIndex;
     if (revealHandledRef.current === idx) return;
     const alive = Object.values(room.players).filter((p) => p.isAlive);
@@ -291,11 +304,11 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
       },
     }));
     if (mine.isAlive) {
-      updateDoc(doc(fdb, 'rooms', roomId), {
-        [`players.${uid}.score`]: mine.score + points,
-        [`players.${uid}.combo`]: correct ? mine.combo + 1 : 0,
-        [`players.${uid}.misses`]: misses,
-        [`players.${uid}.isAlive`]: isAlive,
+      update(ref(db, `rooms/${roomId}`), {
+        [`players/${uid}/score`]: mine.score + points,
+        [`players/${uid}/combo`]: correct ? mine.combo + 1 : 0,
+        [`players/${uid}/misses`]: misses,
+        [`players/${uid}/isAlive`]: isAlive,
       }).catch((e) => console.warn(e));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -303,31 +316,31 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
 
   /* ---------- ホスト: 次の問題への遷移 ---------- */
   useEffect(() => {
-    if (!fdb || !room || !roomId || !isHost || room.status !== 'playing' || !reveal) return;
+    if (!db || !room || !roomId || !isHost || room.status !== 'playing' || !reveal) return;
     const timer = window.setTimeout(async () => {
       try {
         const idx = room.currentQuestionIndex;
         const aliveCount = Object.values(room.players).filter((p) => p.isAlive).length;
         const isLast = idx >= room.questionIds.length - 1;
         if (isLast || (room.settings.rule === 'survival' && aliveCount <= 1)) {
-          await updateDoc(doc(fdb, 'rooms', roomId), { status: 'finished' });
+          await update(ref(db, `rooms/${roomId}`), { status: 'finished' });
         } else {
           const updates: Record<string, unknown> = {
             currentQuestionIndex: idx + 1,
             questionStartedAt: serverTimestamp(),
           };
           Object.keys(room.players).forEach((pid) => {
-            updates[`players.${pid}.currentAnswer`] = null;
-            updates[`players.${pid}.answerTimeMs`] = null;
+            updates[`players/${pid}/currentAnswer`] = null;
+            updates[`players/${pid}/answerTimeMs`] = null;
           });
-          await updateDoc(doc(fdb, 'rooms', roomId), updates);
+          await update(ref(db, `rooms/${roomId}`), updates);
         }
       } catch (e) {
         console.warn(e);
       }
     }, 2500);
     return () => window.clearTimeout(timer);
-  }, [fdb, room, roomId, isHost, reveal]);
+  }, [db, room, roomId, isHost, reveal]);
 
   /* ---------- アクション ---------- */
   const newPlayer = (spectator: boolean): RoomPlayer => ({
@@ -342,10 +355,16 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     isReady: true,
   });
 
-  const postMessage = async (targetRoomId: string, text: string, type: ChatMsg['type'], senderName = me, senderId = uid) => {
-    if (!fdb) return;
+  const postMessage = async (
+    targetRoomId: string,
+    text: string,
+    type: ChatMsg['type'],
+    senderName = me,
+    senderId = uid,
+  ) => {
+    if (!db) return;
     try {
-      await addDoc(collection(fdb, 'rooms', targetRoomId, 'messages'), {
+      await push(ref(db, `rooms/${targetRoomId}/messages`), {
         senderId,
         senderName,
         text: text.slice(0, 100),
@@ -358,80 +377,80 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   };
 
   const createRoom = async () => {
-    if (!fdb || busy) return;
+    if (!db || busy) return;
     setBusy(true);
     setError(null);
     try {
       let code = makeRoomCode();
       for (let i = 0; i < 5; i++) {
-        const snap = await getDoc(doc(fdb, 'rooms', code));
+        const snap = await get(ref(db, `rooms/${code}`));
         if (!snap.exists()) break;
         code = makeRoomCode();
       }
-      const settings: RoomSettings = { unitId: range, questionCount: count, rule };
-      const data: RoomData = {
+      const data = {
         roomId: code,
         hostId: uid,
-        status: 'waiting',
+        status: 'waiting' as RoomStatus,
         isPublic: makePublic,
-        settings,
-        questionIds: [],
+        settings: { unitId: range, questionCount: count, rule } as RoomSettings,
+        questionIds: [] as string[],
         currentQuestionIndex: 0,
         questionStartedAt: null,
         players: { [uid]: newPlayer(false) },
+        createdAt: serverTimestamp(),
       };
-      await setDoc(doc(fdb, 'rooms', code), { ...data, createdAt: serverTimestamp() });
+      await set(ref(db, `rooms/${code}`), data);
       setRoomId(code);
       await postMessage(code, `${me} がルームを作成しました`, 'system', 'システム', 'system');
     } catch (e) {
       console.warn(e);
-      setError('ルームを作成できませんでした。Firebase の Anonymous 認証と Firestore ルールを確認してください。');
+      setError('ルームを作成できませんでした。Realtime Database のルール設定を確認してください（database.rules.json をコンソールに貼り付けてください）。');
     } finally {
       setBusy(false);
     }
   };
 
   const joinRoomByCode = async (rawCode: string) => {
-    if (!fdb || busy) return;
+    if (!db || busy) return;
     const code = rawCode.trim().toUpperCase();
     if (code.length !== 4) return;
     setBusy(true);
     setError(null);
     try {
-      const ref = doc(fdb, 'rooms', code);
-      const snap = await getDoc(ref);
+      const roomRef = ref(db, `rooms/${code}`);
+      const snap = await get(roomRef);
       if (!snap.exists()) {
         setError('そのルームIDのルームは見つかりませんでした。');
         return;
       }
-      const data = snap.data() as RoomData;
+      const data = normalizeRoom(snap.val() as RoomData);
       if (data.status === 'finished') {
         setError('そのルームはすでに対戦が終了しています。');
         return;
       }
       if (!data.players[uid]) {
         const spectator = data.status === 'playing';
-        await updateDoc(ref, { [`players.${uid}`]: newPlayer(spectator) });
+        await update(roomRef, { [`players/${uid}`]: newPlayer(spectator) });
         await postMessage(code, `${me} が入室しました`, 'system', 'システム', 'system');
       }
       setRoomId(code);
     } catch (e) {
       console.warn(e);
-      setError('入室できませんでした。通信環境と Firestore ルールを確認してください。');
+      setError('入室できませんでした。通信環境とデータベースのルールを確認してください。');
     } finally {
       setBusy(false);
     }
   };
 
   const leaveRoom = async () => {
-    if (!fdb || !roomId || !room) return;
+    if (!db || !roomId || !room) return;
     const code = roomId;
     try {
       if (isHost) {
-        await deleteDoc(doc(fdb, 'rooms', code));
+        await remove(ref(db, `rooms/${code}`));
       } else {
         await postMessage(code, `${me} が退出しました`, 'system', 'システム', 'system');
-        await updateDoc(doc(fdb, 'rooms', code), { [`players.${uid}`]: deleteField() });
+        await set(ref(db, `rooms/${code}/players/${uid}`), null);
       }
     } catch (e) {
       console.warn(e);
@@ -442,7 +461,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   };
 
   const startGame = async () => {
-    if (!fdb || !room || !roomId || !isHost) return;
+    if (!db || !room || !roomId || !isHost) return;
     const { settings } = room;
     const source = settings.unitId === 'all' ? units : units.filter((u) => u.unitId === settings.unitId);
     let pool = shuffle(source.flatMap((u) => u.questions));
@@ -461,16 +480,16 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
       questionStartedAt: serverTimestamp(),
     };
     Object.keys(room.players).forEach((pid) => {
-      updates[`players.${pid}.score`] = 0;
-      updates[`players.${pid}.combo`] = 0;
-      updates[`players.${pid}.misses`] = 0;
-      updates[`players.${pid}.isAlive`] = true;
-      updates[`players.${pid}.currentAnswer`] = null;
-      updates[`players.${pid}.answerTimeMs`] = null;
+      updates[`players/${pid}/score`] = 0;
+      updates[`players/${pid}/combo`] = 0;
+      updates[`players/${pid}/misses`] = 0;
+      updates[`players/${pid}/isAlive`] = true;
+      updates[`players/${pid}/currentAnswer`] = null;
+      updates[`players/${pid}/answerTimeMs`] = null;
     });
     setMyResults({});
     try {
-      await updateDoc(doc(fdb, 'rooms', roomId), updates);
+      await update(ref(db, `rooms/${roomId}`), updates);
       await postMessage(roomId, '対戦が開始されました', 'system', 'システム', 'system');
     } catch (e) {
       console.warn(e);
@@ -479,7 +498,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   };
 
   const backToLobby = async () => {
-    if (!fdb || !room || !roomId) return;
+    if (!db || !room || !roomId) return;
     const updates: Record<string, unknown> = {
       status: 'waiting',
       questionIds: [],
@@ -487,30 +506,30 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
       questionStartedAt: null,
     };
     Object.keys(room.players).forEach((pid) => {
-      updates[`players.${pid}.score`] = 0;
-      updates[`players.${pid}.combo`] = 0;
-      updates[`players.${pid}.misses`] = 0;
-      updates[`players.${pid}.isAlive`] = true;
-      updates[`players.${pid}.currentAnswer`] = null;
-      updates[`players.${pid}.answerTimeMs`] = null;
+      updates[`players/${pid}/score`] = 0;
+      updates[`players/${pid}/combo`] = 0;
+      updates[`players/${pid}/misses`] = 0;
+      updates[`players/${pid}/isAlive`] = true;
+      updates[`players/${pid}/currentAnswer`] = null;
+      updates[`players/${pid}/answerTimeMs`] = null;
     });
     setMyResults({});
     try {
-      await updateDoc(doc(fdb, 'rooms', roomId), updates);
+      await update(ref(db, `rooms/${roomId}`), updates);
     } catch (e) {
       console.warn(e);
     }
   };
 
   const answerCurrent = async (value: string) => {
-    if (!fdb || !room || !roomId || myAnswer !== null || reveal) return;
+    if (!db || !room || !roomId || myAnswer !== null || reveal) return;
     if (!myPlayer?.isAlive) return;
     setMyAnswer(value);
     const elapsed = startedAtMs ? Date.now() - startedAtMs : 0;
     try {
-      await updateDoc(doc(fdb, 'rooms', roomId), {
-        [`players.${uid}.currentAnswer`]: value,
-        [`players.${uid}.answerTimeMs`]: elapsed,
+      await update(ref(db, `rooms/${roomId}`), {
+        [`players/${uid}/currentAnswer`]: value,
+        [`players/${uid}/answerTimeMs`]: elapsed,
       });
     } catch (e) {
       console.warn(e);
@@ -524,7 +543,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     setChatInput('');
   };
 
-  if (!fdb) {
+  if (!db) {
     return (
       <div className="card p-5">
         <p className="font-bold">オンライン対戦は現在利用できません（CPU練習モードをご利用ください）。</p>
@@ -535,9 +554,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     );
   }
 
-  const playerEntries = room
-    ? Object.entries(room.players).map(([id, p]) => ({ id, ...p }))
-    : [];
+  const playerEntries = room ? Object.entries(room.players).map(([id, p]) => ({ id, ...p })) : [];
   const scoreboard = [...playerEntries].sort((a, b) => b.score - a.score);
 
   const renderChat = () => (
@@ -628,16 +645,13 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
           </div>
           <div className="mt-6 flex flex-wrap justify-center gap-2">
             <button
-              onClick={backToLobby}
+              onClick={() => void backToLobby()}
               className="btn-solid inline-flex items-center gap-1.5 bg-primary px-5 py-2 text-sm font-bold text-white hover:bg-primaryhover"
             >
               <Play size={15} strokeWidth={2} />
               ロビーに戻る（再戦）
             </button>
-            <button
-              onClick={leaveRoom}
-              className="btn-ghost px-5 py-2 text-sm font-bold text-ink"
-            >
+            <button onClick={() => void leaveRoom()} className="btn-ghost px-5 py-2 text-sm font-bold text-ink">
               ルームを退出
             </button>
             <button
@@ -962,7 +976,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
           オンライン対戦ロビー
         </h2>
         <p className="mt-1 font-mono text-xs text-sub">
-          接続中: 匿名ログイン uid: {uid.slice(0, 8)}… ・ Firestore リアルタイム同期
+          接続中: ID {uid.slice(0, 10)}… ・ Realtime Database リアルタイム同期
         </p>
 
         {error && (
