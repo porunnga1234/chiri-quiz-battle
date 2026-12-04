@@ -3,10 +3,14 @@ import {
   ArrowLeft,
   Bot,
   Crown,
+  Globe,
   Home,
+  ListOrdered,
+  Lock,
   MessageSquare,
   Play,
   Send,
+  Settings2,
   Swords,
   Timer,
   Trophy,
@@ -24,6 +28,7 @@ interface Props {
 
 type Rule = 'normal' | 'final_double' | 'two_miss';
 type Phase = 'lobby' | 'battle' | 'result';
+type Difficulty = 'weak' | 'normal' | 'strong';
 
 interface ChatMsg {
   from: string;
@@ -31,11 +36,23 @@ interface ChatMsg {
   mine: boolean;
 }
 
-const BOTS = [
-  { name: 'CPU サクラ', skill: 0.68 },
-  { name: 'CPU タロウ', skill: 0.55 },
-  { name: 'CPU ハナ', skill: 0.48 },
-];
+interface PublicRoom {
+  code: string;
+  host: string;
+  rangeLabel: string;
+  range: string; // 'all' or unitId
+  count: number;
+  rule: Rule;
+  members: number;
+  mine?: boolean;
+}
+
+const DIFF_BOTS: Record<Difficulty, { name: string; skill: number; label: string }> = {
+  weak: { name: 'CPU ハナ', skill: 0.4, label: 'よわい' },
+  normal: { name: 'CPU タロウ', skill: 0.62, label: 'ふつう' },
+  strong: { name: 'CPU サクラ', skill: 0.82, label: 'つよい' },
+};
+const ALL_BOTS = [DIFF_BOTS.strong, DIFF_BOTS.normal, DIFF_BOTS.weak];
 const QUICK_PHRASES = [
   'よろしくお願いします',
   'もう1戦やりましょう',
@@ -49,28 +66,69 @@ const BOT_REPLIES = [
   '次は負けません',
   'いい勝負ですね',
 ];
-const QUESTION_SECONDS = 15;
+const RULE_LABELS: Record<Rule, string> = {
+  normal: '通常',
+  final_double: '最終問題2倍',
+  two_miss: '2ミス脱落',
+};
+const ORDER_SENTINEL = '__ordered__';
 
 export default function Lobby({ units, playerName, onBack }: Props) {
   const me = playerName.trim() || 'ゲスト';
   const [phase, setPhase] = useState<Phase>('lobby');
 
-  // ロビー設定
+  // ロビー設定（詳細設定）
   const [roomCode, setRoomCode] = useState<string | null>(null);
+  const [roomIsPublic, setRoomIsPublic] = useState(false);
   const [joinCode, setJoinCode] = useState('');
-  const [unitId, setUnitId] = useState(units[0]?.unitId ?? '');
-  const [count, setCount] = useState<5 | 10>(5);
+  const [range, setRange] = useState<string>('all'); // 'all' = 全範囲
+  const [count, setCount] = useState<number>(5);
+  const [timeLimit, setTimeLimit] = useState<number>(15);
   const [rule, setRule] = useState<Rule>('normal');
+  const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const [speedBonus, setSpeedBonus] = useState(true);
+  const [includeOrdering, setIncludeOrdering] = useState(false);
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState('');
+  const [publicRooms, setPublicRooms] = useState<PublicRoom[]>(() => [
+    {
+      code: 'AB3K',
+      host: DIFF_BOTS.strong.name,
+      rangeLabel: '全範囲',
+      range: 'all',
+      count: 10,
+      rule: 'normal',
+      members: 3,
+    },
+    {
+      code: 'X7Q2',
+      host: DIFF_BOTS.normal.name,
+      rangeLabel: units[units.length - 1]?.unitTitle ?? '全範囲',
+      range: units[units.length - 1]?.unitId ?? 'all',
+      count: 5,
+      rule: 'final_double',
+      members: 2,
+    },
+    {
+      code: 'M9ZD',
+      host: DIFF_BOTS.weak.name,
+      rangeLabel: units[0]?.unitTitle ?? '全範囲',
+      range: units[0]?.unitId ?? 'all',
+      count: 10,
+      rule: 'two_miss',
+      members: 4,
+    },
+  ]);
 
   // 対戦状態
   const [bQuestions, setBQuestions] = useState<Question[]>([]);
   const [bIdx, setBIdx] = useState(0);
   const [qPhase, setQPhase] = useState<'answering' | 'reveal'>('answering');
-  const [timeLeft, setTimeLeft] = useState(QUESTION_SECONDS);
+  const [timeLeft, setTimeLeft] = useState(timeLimit);
   const [playerSel, setPlayerSel] = useState<string | null>(null);
   const [botSel, setBotSel] = useState<string | null>(null);
+  const [picks, setPicks] = useState<string[]>([]);
+  const [displayOptions, setDisplayOptions] = useState<Question['options']>([]);
   const [pScore, setPScore] = useState(0);
   const [bScore, setBScore] = useState(0);
   const [pMiss, setPMiss] = useState(0);
@@ -78,15 +136,17 @@ export default function Lobby({ units, playerName, onBack }: Props) {
   const [eliminated, setEliminated] = useState<'player' | 'bot' | null>(null);
   const [results, setResults] = useState<BattleQuestionResult[]>([]);
 
-  const timeLeftRef = useRef(QUESTION_SECONDS);
+  const timeLeftRef = useRef(timeLimit);
   const playerSelRef = useRef<string | null>(null);
   const botSelRef = useRef<string | null>(null);
+  const playerCorrectRef = useRef<boolean | null>(null);
+  const botCorrectRef = useRef<boolean | null>(null);
   const playerTimeRef = useRef(0);
   const botTimeRef = useRef(0);
   const resolvedIdxRef = useRef(-1);
   const timeoutsRef = useRef<number[]>([]);
 
-  const bot = BOTS[0];
+  const bot = DIFF_BOTS[difficulty];
   const inRoom = roomCode !== null;
 
   const later = (fn: () => void, ms: number) => {
@@ -118,35 +178,76 @@ export default function Lobby({ units, playerName, onBack }: Props) {
     }
   };
 
-  const createRoom = () => {
-    const code = makeRoomCode();
+  const rangeLabel = (r: string) =>
+    r === 'all' ? '全範囲（全単元ミックス）' : (units.find((u) => u.unitId === r)?.unitTitle ?? r);
+
+  const enterRoom = (code: string, isPublic: boolean) => {
     setRoomCode(code);
+    setRoomIsPublic(isPublic);
     setChat([]);
     later(() => botSay('よろしくお願いします'), 600);
+  };
+
+  const createRoom = (isPublic: boolean) => {
+    const code = makeRoomCode();
+    if (isPublic) {
+      setPublicRooms((prev) => [
+        {
+          code,
+          host: me,
+          rangeLabel: rangeLabel(range),
+          range,
+          count,
+          rule,
+          members: 1,
+          mine: true,
+        },
+        ...prev,
+      ]);
+    }
+    enterRoom(code, isPublic);
   };
 
   const joinRoom = () => {
     const code = joinCode.trim().toUpperCase();
     if (code.length !== 4) return;
-    setRoomCode(code);
+    enterRoom(code, false);
+  };
+
+  const joinPublicRoom = (room: PublicRoom) => {
+    setRange(room.range);
+    setCount(room.count);
+    setRule(room.rule);
+    enterRoom(room.code, true);
+  };
+
+  const leaveRoom = () => {
+    setRoomCode(null);
+    setRoomIsPublic(false);
     setChat([]);
-    later(() => botSay('よろしくお願いします'), 600);
   };
 
   const buildPool = (): Question[] => {
-    const mc = (u: Unit) => u.questions.filter((q) => q.type === 'multiple_choice');
-    const main = units.find((u) => u.unitId === unitId);
-    let pool = main ? shuffle(mc(main)) : [];
+    const source = range === 'all' ? units : units.filter((u) => u.unitId === range);
+    let pool = source.flatMap((u) => u.questions);
+    if (!includeOrdering) pool = pool.filter((q) => q.type === 'multiple_choice');
+    pool = shuffle(pool);
     if (pool.length < count) {
-      const others = shuffle(units.filter((u) => u.unitId !== unitId).flatMap(mc));
-      pool = [...pool, ...others];
+      // 範囲内の問題が足りない場合は全単元から補充する
+      const rest = shuffle(
+        units
+          .flatMap((u) => u.questions)
+          .filter((q) => !pool.some((p) => p.id === q.id))
+          .filter((q) => includeOrdering || q.type === 'multiple_choice'),
+      );
+      pool = [...pool, ...rest];
     }
     return pool.slice(0, count);
   };
 
   const startBattle = () => {
     if (!inRoom) {
-      setRoomCode(makeRoomCode());
+      enterRoom(makeRoomCode(), false);
     }
     const pool = buildPool();
     if (pool.length === 0) return;
@@ -159,30 +260,40 @@ export default function Lobby({ units, playerName, onBack }: Props) {
     setEliminated(null);
     setResults([]);
     resolvedIdxRef.current = -1;
-    resetQuestionState();
+    resetQuestionState(pool[0]);
     setPhase('battle');
   };
 
-  const resetQuestionState = () => {
-    timeLeftRef.current = QUESTION_SECONDS;
-    setTimeLeft(QUESTION_SECONDS);
+  const resetQuestionState = (q?: Question) => {
+    timeLeftRef.current = timeLimit;
+    setTimeLeft(timeLimit);
     playerSelRef.current = null;
     botSelRef.current = null;
+    playerCorrectRef.current = null;
+    botCorrectRef.current = null;
     setPlayerSel(null);
     setBotSel(null);
+    setPicks([]);
+    setDisplayOptions(q ? shuffle(q.options) : []);
     setQPhase('answering');
   };
 
   const currentQ = bQuestions[bIdx];
 
+  const calcPoints = (correct: boolean, atTime: number) => {
+    if (!correct) return 0;
+    const mult = rule === 'final_double' && bIdx === bQuestions.length - 1 ? 2 : 1;
+    const base = speedBonus ? 100 + Math.ceil(atTime) * 10 : 100;
+    return base * mult;
+  };
+
   const resolveQuestion = (timedOut: boolean) => {
     if (resolvedIdxRef.current === bIdx || !currentQ) return;
     resolvedIdxRef.current = bIdx;
-    const mult = rule === 'final_double' && bIdx === bQuestions.length - 1 ? 2 : 1;
-    const pCorrect = playerSelRef.current !== null && playerSelRef.current === currentQ.correctOptionId;
-    const bCorrect = botSelRef.current !== null && botSelRef.current === currentQ.correctOptionId;
-    const pPts = pCorrect ? (100 + Math.ceil(playerTimeRef.current) * 10) * mult : 0;
-    const bPts = bCorrect ? (100 + Math.ceil(botTimeRef.current) * 10) * mult : 0;
+    const pCorrect = playerCorrectRef.current === true;
+    const bCorrect = botCorrectRef.current === true;
+    const pPts = calcPoints(pCorrect, playerTimeRef.current);
+    const bPts = calcPoints(bCorrect, botTimeRef.current);
     setPScore((s) => s + pPts);
     setBScore((s) => s + bPts);
     const newPMiss = pMiss + (pCorrect ? 0 : 1);
@@ -193,10 +304,10 @@ export default function Lobby({ units, playerName, onBack }: Props) {
       ...prev,
       {
         question: currentQ,
-        playerOptionId: playerSelRef.current,
+        playerOptionId: playerSelRef.current === ORDER_SENTINEL ? null : playerSelRef.current,
         playerCorrect: pCorrect,
         playerPoints: pPts,
-        botOptionId: botSelRef.current,
+        botOptionId: botSelRef.current === ORDER_SENTINEL ? null : botSelRef.current,
         botCorrect: bCorrect,
         botPoints: bPts,
         timedOut,
@@ -216,8 +327,9 @@ export default function Lobby({ units, playerName, onBack }: Props) {
         setPhase('result');
       } else {
         resolvedIdxRef.current = -1;
-        setBIdx(bIdx + 1);
-        resetQuestionState();
+        const nextIdx = bIdx + 1;
+        setBIdx(nextIdx);
+        resetQuestionState(bQuestions[nextIdx]);
       }
     }, 2400);
   };
@@ -248,17 +360,23 @@ export default function Lobby({ units, playerName, onBack }: Props) {
   // ボットの解答スケジュール
   useEffect(() => {
     if (phase !== 'battle' || qPhase !== 'answering' || !currentQ) return;
-    const delay = 2500 + Math.random() * 7500;
+    const delay = 2000 + Math.random() * Math.max(1500, (timeLimit - 4) * 1000);
     const id = window.setTimeout(() => {
       if (resolvedIdxRef.current === bIdx) return;
       const correct = Math.random() < bot.skill;
-      const wrongOnes = currentQ.options.filter((o) => o.id !== currentQ.correctOptionId);
-      const pick = correct
-        ? currentQ.correctOptionId!
-        : wrongOnes[Math.floor(Math.random() * wrongOnes.length)].id;
-      botSelRef.current = pick;
+      botCorrectRef.current = correct;
       botTimeRef.current = timeLeftRef.current;
-      setBotSel(pick);
+      if (currentQ.type === 'multiple_choice') {
+        const wrongOnes = currentQ.options.filter((o) => o.id !== currentQ.correctOptionId);
+        const pick = correct
+          ? currentQ.correctOptionId!
+          : wrongOnes[Math.floor(Math.random() * wrongOnes.length)].id;
+        botSelRef.current = pick;
+        setBotSel(pick);
+      } else {
+        botSelRef.current = ORDER_SENTINEL;
+        setBotSel(ORDER_SENTINEL);
+      }
       maybeResolve();
     }, delay);
     return () => window.clearTimeout(id);
@@ -266,10 +384,21 @@ export default function Lobby({ units, playerName, onBack }: Props) {
   }, [phase, qPhase, bIdx]);
 
   const choose = (optionId: string) => {
-    if (phase !== 'battle' || qPhase !== 'answering' || playerSelRef.current) return;
+    if (phase !== 'battle' || qPhase !== 'answering' || playerSelRef.current || !currentQ) return;
     playerSelRef.current = optionId;
+    playerCorrectRef.current = optionId === currentQ.correctOptionId;
     playerTimeRef.current = timeLeftRef.current;
     setPlayerSel(optionId);
+    maybeResolve();
+  };
+
+  const confirmOrdering = () => {
+    if (phase !== 'battle' || qPhase !== 'answering' || playerSelRef.current || !currentQ) return;
+    if (picks.length !== currentQ.options.length) return;
+    playerSelRef.current = ORDER_SENTINEL;
+    playerCorrectRef.current = picks.every((id, i) => id === currentQ.correctOrder?.[i]);
+    playerTimeRef.current = timeLeftRef.current;
+    setPlayerSel(ORDER_SENTINEL);
     maybeResolve();
   };
 
@@ -327,23 +456,37 @@ export default function Lobby({ units, playerName, onBack }: Props) {
         <h3 className="mb-2 mt-6 text-base font-black">対戦の振り返り（全選択肢解説）</h3>
         <div className="flex flex-col gap-4">
           {results.map((r, i) => (
-            <div key={r.question.id} className="card p-4">
+            <div key={`${r.question.id}-${i}`} className="card p-4">
               <div className="mb-1 flex flex-wrap items-center gap-2 font-mono text-xs text-sub">
                 <span className="font-bold text-ink">Q{i + 1}</span>
                 <span className={r.playerCorrect ? 'font-bold text-correct' : 'font-bold text-wrong'}>
                   あなた {r.playerCorrect ? `正解 +${r.playerPoints}` : '不正解 +0'}
-                  {r.timedOut && r.playerOptionId === null ? '（時間切れ）' : ''}
+                  {r.timedOut && !r.playerCorrect ? '（時間切れ含む）' : ''}
                 </span>
                 <span className={r.botCorrect ? 'font-bold text-correct' : 'font-bold text-wrong'}>
                   {bot.name} {r.botCorrect ? `正解 +${r.botPoints}` : '不正解 +0'}
                 </span>
               </div>
               <p className="font-bold leading-relaxed">{r.question.questionText}</p>
-              <OptionExplanations
-                question={r.question}
-                displayOptions={r.question.options}
-                selectedOptionId={r.playerOptionId}
-              />
+              {r.question.type === 'multiple_choice' ? (
+                <OptionExplanations
+                  question={r.question}
+                  displayOptions={r.question.options}
+                  selectedOptionId={r.playerOptionId}
+                />
+              ) : (
+                <div className="card mt-3 p-3">
+                  <p className="text-sm font-bold">
+                    正しい順序:{' '}
+                    {(r.question.correctOrder ?? [])
+                      .map((id, j) => `${j + 1}. ${r.question.options.find((o) => o.id === id)?.text ?? id}`)
+                      .join(' / ')}
+                  </p>
+                  {r.question.explanation && (
+                    <p className="mt-1 text-sm leading-relaxed text-sub">{r.question.explanation}</p>
+                  )}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -353,11 +496,10 @@ export default function Lobby({ units, playerName, onBack }: Props) {
 
   /* ---------------- 対戦画面 ---------------- */
   if (phase === 'battle' && currentQ) {
-    const maxScore = Math.max(pScore, bScore, 1);
     const isFinal = bIdx === bQuestions.length - 1;
+    const isOrdering = currentQ.type === 'ordering';
     return (
       <div>
-        {/* スコア比較バー */}
         <div className="card mb-4 p-4">
           <div className="mb-2 flex items-center justify-between font-mono text-sm">
             <span className="font-bold">
@@ -373,12 +515,17 @@ export default function Lobby({ units, playerName, onBack }: Props) {
             </span>
           </div>
           <div className="flex h-3 overflow-hidden rounded border border-cardline">
-            <div className="bg-primary transition-all duration-500" style={{ width: `${(pScore / (pScore + bScore || 1)) * 100}%` }} />
-            <div className="bg-accent transition-all duration-500" style={{ width: `${(bScore / (pScore + bScore || 1)) * 100}%` }} />
+            <div
+              className="bg-primary transition-all duration-500"
+              style={{ width: `${(pScore / (pScore + bScore || 1)) * 100}%` }}
+            />
+            <div
+              className="bg-accent transition-all duration-500"
+              style={{ width: `${(bScore / (pScore + bScore || 1)) * 100}%` }}
+            />
           </div>
           <div className="mt-1 flex justify-between font-mono text-[11px] text-sub">
             <span>ミス {pMiss}{rule === 'two_miss' ? ' / 2で脱落' : ''}</span>
-            <span style={{ width: `${(bScore / maxScore) * 0}%` }} />
             <span>ミス {bMiss}{rule === 'two_miss' ? ' / 2で脱落' : ''}</span>
           </div>
           <div className="mt-3 flex items-center gap-2">
@@ -386,69 +533,117 @@ export default function Lobby({ units, playerName, onBack }: Props) {
             <div className="h-2.5 flex-1 rounded border border-cardline bg-paper">
               <div
                 className={`h-full rounded-sm ${timeLeft <= 5 ? 'bg-accent' : 'bg-primary'}`}
-                style={{ width: `${(timeLeft / QUESTION_SECONDS) * 100}%` }}
+                style={{ width: `${(timeLeft / timeLimit) * 100}%` }}
               />
             </div>
-            <span className="w-14 text-right font-mono text-lg font-bold">
-              {timeLeft.toFixed(1)}s
-            </span>
+            <span className="w-14 text-right font-mono text-lg font-bold">{timeLeft.toFixed(1)}s</span>
           </div>
         </div>
 
         <div className="card p-5">
+          <div className="mb-2">
+            <span className="inline-flex items-center gap-1 rounded border border-cardline bg-paper px-2 py-0.5 font-mono text-[11px] font-semibold text-sub">
+              <ListOrdered size={12} strokeWidth={2} />
+              {isOrdering ? '並び替え問題' : '4択問題'}
+            </span>
+            {isOrdering && <span className="ml-2 text-xs text-sub">正しいと思う順にタップして「解答を確定」してください</span>}
+          </div>
           <p className="text-[17px] font-bold leading-relaxed">{currentQ.questionText}</p>
-          <div className="mt-4 flex flex-col gap-2">
-            {currentQ.options.map((opt, i) => {
-              const isMine = playerSel === opt.id;
-              const isBot = botSel === opt.id;
-              const isCorrect = opt.id === currentQ.correctOptionId;
-              const reveal = qPhase === 'reveal';
-              return (
-                <button
-                  key={opt.id}
-                  disabled={qPhase !== 'answering' || playerSel !== null}
-                  onClick={() => choose(opt.id)}
-                  className={`flex items-start gap-3 rounded-card border p-3 text-left ${
-                    reveal && isCorrect
-                      ? 'border-correct bg-correct/10'
-                      : isMine
-                        ? 'border-primary bg-primary/5'
-                        : 'border-cardline bg-white hover:border-primary'
-                  }`}
-                >
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-sm font-bold ${
-                      isMine ? 'border-primary bg-primary text-white' : 'border-cardline bg-paper text-sub'
+
+          {!isOrdering ? (
+            <div className="mt-4 flex flex-col gap-2">
+              {displayOptions.map((opt, i) => {
+                const isMine = playerSel === opt.id;
+                const isBot = botSel === opt.id;
+                const isCorrect = opt.id === currentQ.correctOptionId;
+                const reveal = qPhase === 'reveal';
+                return (
+                  <button
+                    key={opt.id}
+                    disabled={qPhase !== 'answering' || playerSel !== null}
+                    onClick={() => choose(opt.id)}
+                    className={`flex items-start gap-3 rounded-card border p-3 text-left ${
+                      reveal && isCorrect
+                        ? 'border-correct bg-correct/10'
+                        : isMine
+                          ? 'border-primary bg-primary/5'
+                          : 'border-cardline bg-white hover:border-primary'
                     }`}
                   >
-                    {String.fromCharCode(65 + i)}
-                  </span>
-                  <span className="flex-1 pt-0.5 font-medium leading-relaxed">{opt.text}</span>
-                  {isBot && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded border border-cardline bg-paper px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sub">
-                      <Bot size={12} strokeWidth={2} />
-                      相手の選択
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-sm font-bold ${
+                        isMine ? 'border-primary bg-primary text-white' : 'border-cardline bg-paper text-sub'
+                      }`}
+                    >
+                      {String.fromCharCode(65 + i)}
                     </span>
-                  )}
-                  {reveal && isCorrect && (
-                    <span className="shrink-0 rounded bg-correct px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
-                      正解
+                    <span className="flex-1 pt-0.5 font-medium leading-relaxed">{opt.text}</span>
+                    {isBot && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded border border-cardline bg-paper px-1.5 py-0.5 font-mono text-[11px] font-semibold text-sub">
+                        <Bot size={12} strokeWidth={2} />
+                        相手の選択
+                      </span>
+                    )}
+                    {reveal && isCorrect && (
+                      <span className="shrink-0 rounded bg-correct px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                        正解
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="mt-4 flex flex-col gap-2">
+              {displayOptions.map((opt) => {
+                const pickIdx = picks.indexOf(opt.id);
+                const picked = pickIdx !== -1;
+                return (
+                  <button
+                    key={opt.id}
+                    disabled={qPhase !== 'answering' || playerSel !== null}
+                    onClick={() =>
+                      setPicks((prev) =>
+                        prev.includes(opt.id) ? prev.filter((id) => id !== opt.id) : [...prev, opt.id],
+                      )
+                    }
+                    className={`flex items-center gap-3 rounded-card border p-3 text-left ${
+                      picked ? 'border-primary bg-primary/5' : 'border-cardline bg-white hover:border-primary'
+                    }`}
+                  >
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded border font-mono text-base font-bold ${
+                        picked ? 'border-primary bg-primary text-white' : 'border-cardline bg-paper text-sub'
+                      }`}
+                    >
+                      {picked ? pickIdx + 1 : '–'}
                     </span>
-                  )}
+                    <span className="font-medium leading-relaxed">{opt.text}</span>
+                  </button>
+                );
+              })}
+              {qPhase === 'answering' && playerSel === null && (
+                <button
+                  onClick={confirmOrdering}
+                  disabled={picks.length !== currentQ.options.length}
+                  className="btn-solid mt-1 bg-primary py-2.5 font-bold text-white hover:bg-primaryhover disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  解答を確定
                 </button>
-              );
-            })}
-          </div>
+              )}
+            </div>
+          )}
+
           <div className="mt-3 flex items-center justify-between font-mono text-xs text-sub">
-            <span>{playerSel ? 'あなたの解答: 確定済み' : '選択肢をタップして解答'}</span>
+            <span>{playerSel ? 'あなたの解答: 確定済み' : '解答を選んでください'}</span>
             <span>{botSel ? `${bot.name}: 解答済み` : `${bot.name}: 考え中...`}</span>
           </div>
           {qPhase === 'reveal' && (
             <p className="slide-in mt-3 rounded-card border border-cardline bg-paper p-3 text-sm font-bold">
-              {playerSel === currentQ.correctOptionId
+              {playerCorrectRef.current
                 ? '正解です。次の問題へ進みます。'
-                : '不正解です。次の問題へ進みます。'}
-              {' '}振り返りはリザルト画面で全選択肢の解説を確認できます。
+                : '不正解です。次の問題へ進みます。'}{' '}
+              振り返りはリザルト画面で確認できます。
             </p>
           )}
         </div>
@@ -475,23 +670,36 @@ export default function Lobby({ units, playerName, onBack }: Props) {
               オンライン対戦ロビー
             </h2>
             <p className="mt-1 text-sm text-sub">
-              Step 1ではルーム機能とCPU（ボット）との擬似オンライン対戦で動作します。APIキーなしでそのまま遊べます。
+              Step 1ではルーム機能とCPU（ボット）との擬似オンライン対戦で動作します。公開ルームはコードなしで参加できます。
             </p>
 
             {!inRoom ? (
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 <div className="rounded-card border border-cardline bg-paper p-4">
-                  <h3 className="mb-2 text-sm font-bold">ルームを作成</h3>
+                  <h3 className="mb-2 flex items-center gap-1.5 text-sm font-bold">
+                    <Globe size={15} strokeWidth={2} className="text-primary" />
+                    公開ルームを作成
+                  </h3>
+                  <p className="mb-2 text-xs text-sub">下の一覧に載り、誰でもコードなしで参加できます。</p>
                   <button
-                    onClick={createRoom}
+                    onClick={() => createRoom(true)}
                     className="btn-solid w-full bg-primary py-2.5 text-sm font-bold text-white hover:bg-primaryhover"
                   >
-                    ルームIDを発行する
+                    公開ルームを作成する
                   </button>
                 </div>
                 <div className="rounded-card border border-cardline bg-paper p-4">
-                  <h3 className="mb-2 text-sm font-bold">ルームに参加</h3>
-                  <div className="flex gap-2">
+                  <h3 className="mb-2 flex items-center gap-1.5 text-sm font-bold">
+                    <Lock size={15} strokeWidth={2} className="text-primary" />
+                    コードで作成・参加
+                  </h3>
+                  <button
+                    onClick={() => createRoom(false)}
+                    className="btn-ghost w-full py-2 text-sm font-bold text-ink"
+                  >
+                    プライベートルームを作成
+                  </button>
+                  <div className="mt-2 flex gap-2">
                     <input
                       value={joinCode}
                       onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 4))}
@@ -513,11 +721,11 @@ export default function Lobby({ units, playerName, onBack }: Props) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-mono text-sm">
                     ROOM ID: <span className="text-2xl font-bold tracking-[0.3em] text-primary">{roomCode}</span>
+                    <span className="ml-2 rounded border border-cardline bg-white px-1.5 py-0.5 text-[11px] font-semibold text-sub">
+                      {roomIsPublic ? '公開ルーム' : 'プライベート'}
+                    </span>
                   </p>
-                  <button
-                    onClick={() => setRoomCode(null)}
-                    className="text-sm font-bold text-accent underline"
-                  >
+                  <button onClick={leaveRoom} className="text-sm font-bold text-accent underline">
                     ルームを退出
                   </button>
                 </div>
@@ -530,7 +738,7 @@ export default function Lobby({ units, playerName, onBack }: Props) {
                     <span>{me}（あなた）</span>
                     <Crown size={15} strokeWidth={2} className="text-primary" />
                   </li>
-                  {BOTS.map((b) => (
+                  {ALL_BOTS.map((b) => (
                     <li
                       key={b.name}
                       className="flex items-center justify-between rounded border border-cardline bg-white px-3 py-2 text-sm"
@@ -546,14 +754,20 @@ export default function Lobby({ units, playerName, onBack }: Props) {
               </div>
             )}
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            {/* 詳細設定 */}
+            <h3 className="mb-2 mt-5 flex items-center gap-1.5 text-sm font-black">
+              <Settings2 size={15} strokeWidth={2} className="text-primary" />
+              対戦の詳細設定
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
-                <span className="mb-1 block text-xs font-bold text-sub">出題単元</span>
+                <span className="mb-1 block text-xs font-bold text-sub">出題範囲</span>
                 <select
-                  value={unitId}
-                  onChange={(e) => setUnitId(e.target.value)}
+                  value={range}
+                  onChange={(e) => setRange(e.target.value)}
                   className="w-full rounded-card border border-cardline bg-white px-2 py-2 text-sm font-bold outline-none focus:border-primary"
                 >
+                  <option value="all">全範囲（全単元ミックス）</option>
                   {units.map((u) => (
                     <option key={u.unitId} value={u.unitId}>
                       {u.unitTitle}
@@ -565,11 +779,26 @@ export default function Lobby({ units, playerName, onBack }: Props) {
                 <span className="mb-1 block text-xs font-bold text-sub">問題数</span>
                 <select
                   value={count}
-                  onChange={(e) => setCount(Number(e.target.value) as 5 | 10)}
+                  onChange={(e) => setCount(Number(e.target.value))}
                   className="w-full rounded-card border border-cardline bg-white px-2 py-2 font-mono text-sm font-bold outline-none focus:border-primary"
                 >
                   <option value={5}>5問</option>
                   <option value={10}>10問</option>
+                  <option value={15}>15問</option>
+                  <option value={20}>20問</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-bold text-sub">制限時間（1問）</span>
+                <select
+                  value={timeLimit}
+                  onChange={(e) => setTimeLimit(Number(e.target.value))}
+                  className="w-full rounded-card border border-cardline bg-white px-2 py-2 font-mono text-sm font-bold outline-none focus:border-primary"
+                >
+                  <option value={10}>10秒</option>
+                  <option value={15}>15秒</option>
+                  <option value={20}>20秒</option>
+                  <option value={30}>30秒</option>
                 </select>
               </label>
               <label className="block">
@@ -584,6 +813,38 @@ export default function Lobby({ units, playerName, onBack }: Props) {
                   <option value="two_miss">2ミス脱落</option>
                 </select>
               </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-bold text-sub">相手の強さ</span>
+                <select
+                  value={difficulty}
+                  onChange={(e) => setDifficulty(e.target.value as Difficulty)}
+                  className="w-full rounded-card border border-cardline bg-white px-2 py-2 text-sm font-bold outline-none focus:border-primary"
+                >
+                  <option value="weak">よわい（{DIFF_BOTS.weak.name}）</option>
+                  <option value="normal">ふつう（{DIFF_BOTS.normal.name}）</option>
+                  <option value="strong">つよい（{DIFF_BOTS.strong.name}）</option>
+                </select>
+              </label>
+              <div className="flex flex-col gap-2 pt-1">
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-bold">
+                  <input
+                    type="checkbox"
+                    checked={speedBonus}
+                    onChange={(e) => setSpeedBonus(e.target.checked)}
+                    className="h-4 w-4 accent-[#1B4332]"
+                  />
+                  スピードボーナス（早解きで加点）
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-sm font-bold">
+                  <input
+                    type="checkbox"
+                    checked={includeOrdering}
+                    onChange={(e) => setIncludeOrdering(e.target.checked)}
+                    className="h-4 w-4 accent-[#1B4332]"
+                  />
+                  並び替え問題も出題する
+                </label>
+              </div>
             </div>
 
             <button
@@ -594,8 +855,43 @@ export default function Lobby({ units, playerName, onBack }: Props) {
               対戦開始（テスト対戦）
             </button>
             <p className="mt-2 text-xs text-sub">
-              1問15秒、正解すると残り時間に応じたスピードボーナスが加算されます。対戦相手は {bot.name} です。
+              現在の設定: {rangeLabel(range)} ・ {count}問 ・ 1問{timeLimit}秒 ・ {RULE_LABELS[rule]} ・ 相手は
+              {bot.name}（{bot.label}）
             </p>
+          </div>
+
+          {/* 公開ルーム一覧 */}
+          <div className="card p-5">
+            <h3 className="mb-1 flex items-center gap-1.5 text-base font-black">
+              <Globe size={17} strokeWidth={2} className="text-primary" />
+              公開ルーム一覧
+            </h3>
+            <p className="mb-3 text-xs text-sub">コード入力なしで、そのまま参加できます。参加するとそのルームの設定が適用されます。</p>
+            <div className="flex flex-col gap-2">
+              {publicRooms.map((room) => (
+                <div
+                  key={room.code}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-cardline bg-paper px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold">
+                      {room.host} のルーム
+                      {room.mine && <span className="ml-1.5 font-mono text-[11px] font-semibold text-primary">あなたが作成</span>}
+                    </p>
+                    <p className="font-mono text-xs text-sub">
+                      {room.rangeLabel} ・ {room.count}問 ・ {RULE_LABELS[room.rule]} ・ {room.members}人参加中
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => joinPublicRoom(room)}
+                    disabled={inRoom && roomCode === room.code}
+                    className="btn-solid shrink-0 bg-primary px-4 py-1.5 text-sm font-bold text-white hover:bg-primaryhover disabled:opacity-40"
+                  >
+                    {inRoom && roomCode === room.code ? '参加中' : '参加する'}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -610,7 +906,12 @@ export default function Lobby({ units, playerName, onBack }: Props) {
               <p className="text-sm text-sub">まだメッセージがありません。定型文ボタンから挨拶してみましょう。</p>
             )}
             {chat.map((m, i) => (
-              <div key={i} className={`max-w-[85%] rounded-card border px-2.5 py-1.5 text-sm ${m.mine ? 'self-end border-primary bg-primary/5' : 'self-start border-cardline bg-white'}`}>
+              <div
+                key={i}
+                className={`max-w-[85%] rounded-card border px-2.5 py-1.5 text-sm ${
+                  m.mine ? 'self-end border-primary bg-primary/5' : 'self-start border-cardline bg-white'
+                }`}
+              >
                 <span className="mr-1.5 font-mono text-[11px] font-semibold text-sub">{m.from}</span>
                 {m.text}
               </div>
@@ -618,11 +919,7 @@ export default function Lobby({ units, playerName, onBack }: Props) {
           </div>
           <div className="mb-2 flex flex-wrap gap-1.5">
             {QUICK_PHRASES.map((p) => (
-              <button
-                key={p}
-                onClick={() => sendChat(p)}
-                className="btn-ghost px-2.5 py-1 text-xs font-bold text-ink"
-              >
+              <button key={p} onClick={() => sendChat(p)} className="btn-ghost px-2.5 py-1 text-xs font-bold text-ink">
                 {p}
               </button>
             ))}

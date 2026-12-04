@@ -14,16 +14,6 @@ export default function RedSheet({ unit, reviewWords, onToggleReview, onBack }: 
   const segments = useMemo(() => parseSheet(unit.studySheetText), [unit.studySheetText]);
   const terms = useMemo(() => segments.filter((s) => s.isTerm), [segments]);
   const [sheetOn, setSheetOn] = useState(false);
-  const [peeked, setPeeked] = useState<Set<number>>(new Set());
-
-  const togglePeek = (termIndex: number) => {
-    setPeeked((prev) => {
-      const next = new Set(prev);
-      if (next.has(termIndex)) next.delete(termIndex);
-      else next.add(termIndex);
-      return next;
-    });
-  };
 
   return (
     <div className="pb-28">
@@ -44,15 +34,15 @@ export default function RedSheet({ unit, reviewWords, onToggleReview, onBack }: 
         <p className="text-[17px] leading-[2.3]">
           {segments.map((seg, i) => {
             if (!seg.isTerm) return <span key={i}>{seg.text}</span>;
-            const hidden = sheetOn && !peeked.has(seg.termIndex);
+            const hidden = sheetOn;
             const inReview = reviewWords.includes(seg.text);
             return (
               <span key={i} className="whitespace-nowrap">
                 <span
                   role="button"
                   tabIndex={0}
-                  title={sheetOn ? 'タップで答えを確認' : undefined}
-                  onClick={() => sheetOn && togglePeek(seg.termIndex)}
+                  title={sheetOn ? 'タップすると赤シートが消えます' : undefined}
+                  onClick={() => sheetOn && setSheetOn(false)}
                   className="relative mx-0.5 inline-block cursor-pointer px-0.5 font-bold text-accent"
                 >
                   {seg.text}
@@ -116,14 +106,11 @@ export default function RedSheet({ unit, reviewWords, onToggleReview, onBack }: 
             )}
             <span className="font-bold">赤シート</span>
             <span className="hidden text-sub sm:inline">
-              {sheetOn ? '隠れている語句はタップで確認できます' : '重要語句が赤文字で表示中'}
+              {sheetOn ? 'シートをタップすると消えます' : '重要語句が赤文字で表示中'}
             </span>
           </div>
           <button
-            onClick={() => {
-              setSheetOn((v) => !v);
-              setPeeked(new Set());
-            }}
+            onClick={() => setSheetOn((v) => !v)}
             className={`btn-solid px-5 py-2 font-mono text-sm font-bold text-white ${
               sheetOn ? 'bg-accent' : 'bg-primary hover:bg-primaryhover'
             }`}
