@@ -10,7 +10,16 @@ const KEYS = {
   reviewWords: 'chiri.reviewWords',
 } as const;
 
-const INITIAL_UNITS_VERSION = 2;
+const INITIAL_UNITS_VERSION = 3;
+
+// 解答照合で修正した問題。保存済みデータ内の旧版も初期データの最新版に置き換える。
+const CORRECTED_QUESTION_IDS = new Set([
+  'q25_02',
+  'q25_08',
+  'q26_02',
+  'q26_03',
+  'q27_03',
+]);
 
 function read<T>(key: string, fallback: T): T {
   try {
@@ -76,6 +85,20 @@ export const store = {
       // バージョンを記録することで、後から削除した単元が復活しないようにする。
       const savedVersion = read<number>(KEYS.initialUnitsVersion, 0);
       if (savedVersion < INITIAL_UNITS_VERSION) {
+        const correctedQuestions = new Map(
+          initialUnits
+            .flatMap((unit) => unit.questions)
+            .filter((question) => CORRECTED_QUESTION_IDS.has(question.id))
+            .map((question) => [question.id, question]),
+        );
+        units = units.map((unit) => ({
+          ...unit,
+          questions: unit.questions.map(
+            (question) => correctedQuestions.get(question.id) ?? question,
+          ),
+        }));
+        changed = true;
+
         const savedUnitIds = new Set(units.map((unit) => unit.unitId));
         const missingInitialUnits = initialUnits.filter(
           (unit) => !savedUnitIds.has(unit.unitId),
