@@ -315,33 +315,30 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room, nowMs]);
 
-  /* ---------- ホスト: 次の問題への遷移 ---------- */
-  useEffect(() => {
+  /* ---------- ホスト: 次の問題への遷移（自動では進まない） ---------- */
+  const advanceQuestion = async () => {
     if (!db || !room || !roomId || !isHost || room.status !== 'playing' || !reveal) return;
-    const timer = window.setTimeout(async () => {
-      try {
-        const idx = room.currentQuestionIndex;
-        const aliveCount = Object.values(room.players).filter((p) => p.isAlive).length;
-        const isLast = idx >= room.questionIds.length - 1;
-        if (isLast || (room.settings.rule === 'survival' && aliveCount <= 1)) {
-          await update(ref(db, `rooms/${roomId}`), { status: 'finished' });
-        } else {
-          const updates: Record<string, unknown> = {
-            currentQuestionIndex: idx + 1,
-            questionStartedAt: serverTimestamp(),
-          };
-          Object.keys(room.players).forEach((pid) => {
-            updates[`players/${pid}/currentAnswer`] = null;
-            updates[`players/${pid}/answerTimeMs`] = null;
-          });
-          await update(ref(db, `rooms/${roomId}`), updates);
-        }
-      } catch (e) {
-        console.warn(e);
+    try {
+      const idx = room.currentQuestionIndex;
+      const aliveCount = Object.values(room.players).filter((p) => p.isAlive).length;
+      const isLast = idx >= room.questionIds.length - 1;
+      if (isLast || (room.settings.rule === 'survival' && aliveCount <= 1)) {
+        await update(ref(db, `rooms/${roomId}`), { status: 'finished' });
+      } else {
+        const updates: Record<string, unknown> = {
+          currentQuestionIndex: idx + 1,
+          questionStartedAt: serverTimestamp(),
+        };
+        Object.keys(room.players).forEach((pid) => {
+          updates[`players/${pid}/currentAnswer`] = null;
+          updates[`players/${pid}/answerTimeMs`] = null;
+        });
+        await update(ref(db, `rooms/${roomId}`), updates);
       }
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [db, room, roomId, isHost, reveal]);
+    } catch (e) {
+      console.warn(e);
+    }
+  };
 
   /* ---------- アクション ---------- */
   const newPlayer = (spectator: boolean): RoomPlayer => ({
@@ -863,7 +860,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
                     ? `正解です（+${myResult.points}pt）`
                     : '不正解です'
                   : '正解はこちらです'}
-                <span className="ml-2 font-mono text-xs font-normal text-sub">まもなく次の問題へ進みます</span>
+                
               </p>
               {!isOrdering ? (
                 <OptionExplanations question={currentQ} displayOptions={displayOptions} selectedOptionId={myAnswer} />
@@ -877,6 +874,16 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
                   </p>
                   {currentQ.explanation && <p className="mt-1 text-sm leading-relaxed text-sub">{currentQ.explanation}</p>}
                 </div>
+              )}
+              {isHost ? (
+                <button
+                  onClick={() => void advanceQuestion()}
+                  className="btn-solid mt-4 w-full bg-primary py-3 font-bold text-white hover:bg-primaryhover"
+                >
+                  次へ
+                </button>
+              ) : (
+                <p className="mt-4 text-center text-sm font-bold text-sub">ホストが「次へ」を押すのを待っています</p>
               )}
             </div>
           )}

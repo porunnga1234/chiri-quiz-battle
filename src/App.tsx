@@ -24,7 +24,13 @@ import DataManager from './components/DataManager';
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: 'home' });
   const [units, setUnitsState] = useState<Unit[]>(() => store.getUnits());
-  const [playerName, setPlayerNameState] = useState<string>(() => store.getPlayerName());
+  const [playerName, setPlayerNameState] = useState<string>(() => {
+    const saved = store.getPlayerName();
+    if (saved.trim()) return saved;
+    const nick = (window as unknown as { StudyPortalTracker?: { getChatNickname?: () => string } })
+      .StudyPortalTracker?.getChatNickname?.();
+    return nick?.trim() ?? '';
+  });
   const [progress, setProgressState] = useState<Record<string, UnitProgress>>(() => store.getProgress());
   const [badges, setBadgesState] = useState<string[]>(() => store.getBadges());
   const [reviewWords, setReviewWordsState] = useState<ReviewWord[]>(() => store.getReviewWords());

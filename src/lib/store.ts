@@ -10,10 +10,12 @@ const KEYS = {
   reviewWords: 'chiri.reviewWords',
 } as const;
 
-const INITIAL_UNITS_VERSION = 4;
+const INITIAL_UNITS_VERSION = 5;
 
 // 解答照合で修正した問題。保存済みデータ内の旧版も初期データの最新版に置き換える。
 const CORRECTED_QUESTION_IDS = new Set([
+  'q20_06',
+  'q22_03',
   'q25_01',
   'q25_02',
   'q25_03',
