@@ -125,7 +125,7 @@ function isCorrectAnswer(q: Question, answer: string | null): boolean {
   }
 }
 
-/** RTDB は配列をオブジェクトで返すことがあるため正規化する */
+/** RTDB は配列や null 値を省略・オブジェクト化することがあるため正規化する */
 function normalizeRoom(raw: Partial<RoomData> & { questionIds?: unknown }): RoomData {
   const q = raw.questionIds;
   const questionIds: string[] = Array.isArray(q)
@@ -133,6 +133,26 @@ function normalizeRoom(raw: Partial<RoomData> & { questionIds?: unknown }): Room
     : q && typeof q === 'object'
       ? (Object.values(q as Record<string, string>) ?? [])
       : [];
+  const players: Record<string, RoomPlayer> = {};
+  if (raw.players && typeof raw.players === 'object') {
+    for (const [pid, p] of Object.entries(raw.players)) {
+      if (!p || typeof p !== 'object') continue;
+      players[pid] = {
+        name: p.name ?? 'ゲスト',
+        badge: p.badge ?? '',
+        score: Number(p.score) || 0,
+        combo: Number(p.combo) || 0,
+        misses: Number(p.misses) || 0,
+        isAlive: p.isAlive !== false,
+        currentAnswer:
+          typeof p.currentAnswer === 'string' && p.currentAnswer.length > 0
+            ? p.currentAnswer
+            : null,
+        answerTimeMs: typeof p.answerTimeMs === 'number' ? p.answerTimeMs : null,
+        isReady: p.isReady !== false,
+      };
+    }
+  }
   return {
     roomId: raw.roomId ?? '',
     hostId: raw.hostId ?? '',
@@ -142,7 +162,7 @@ function normalizeRoom(raw: Partial<RoomData> & { questionIds?: unknown }): Room
     questionIds,
     currentQuestionIndex: raw.currentQuestionIndex ?? 0,
     questionStartedAt: raw.questionStartedAt ?? null,
-    players: raw.players ?? {},
+    players,
   };
 }
 
@@ -172,14 +192,22 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   // 対戦ローカル状態
   const [myAnswer, setMyAnswer] = useState<string | null>(null);
   const [picks, setPicks] = useState<string[]>([]);
-  const [displayOptions, setDisplayOptions] = useState<Question['options']>([]);
   const [reveal, setReveal] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [myResults, setMyResults] = useState<Record<string, MyResult>>({});
 
   const revealHandledRef = useRef(-1);
   const allAnsweredSinceRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!db) return;
+    return onValue(ref(db, '.info/serverTimeOffset'), (snap) => {
+      const val = snap.val();
+      if (typeof val === 'number') setServerOffsetMs(val);
+    });
+  }, [db]);
 
   const questionById = useMemo(() => {
     const map = new Map<string, Question>();
@@ -194,9 +222,15 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const myPlayer = room?.players[uid];
   const currentQId = room && room.status !== 'waiting' ? room.questionIds[room.currentQuestionIndex] : undefined;
   const currentQ = currentQId ? questionById.get(currentQId) : undefined;
+  const displayOptions = useMemo(
+    () => (currentQ ? shuffle(currentQ.options) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentQId, room?.status],
+  );
   const startedAtMs = room?.questionStartedAt ?? null;
   const timeLimitSec = room?.settings.timeLimitSec ?? DEFAULT_TIME_LIMIT_SEC;
-  const timeLeft = timeLimitSec === 0 ? Infinity : startedAtMs ? Math.max(0, timeLimitSec - (nowMs - startedAtMs) / 1000) : timeLimitSec;
+  const estimatedServerNow = nowMs + serverOffsetMs;
+  const timeLeft = timeLimitSec === 0 ? Infinity : startedAtMs ? Math.max(0, timeLimitSec - (estimatedServerNow - startedAtMs) / 1000) : timeLimitSec;
 
   /* ---------- 購読: 公開ルーム一覧 ---------- */
   useEffect(() => {
@@ -271,7 +305,6 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     setReveal(false);
     revealHandledRef.current = -1;
     allAnsweredSinceRef.current = null;
-    if (currentQ) setDisplayOptions(shuffle(currentQ.options));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentQId, room?.status]);
 
@@ -284,12 +317,17 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
 
   /* ---------- 正誤判定フェーズ（全員解答 or 時間切れ） ---------- */
   useEffect(() => {
-    if (!db || !room || room.status !== 'playing' || !roomId) return;
+    if (!db || !room || room.status !== 'playing' || !roomId || reveal) return;
     const idx = room.currentQuestionIndex;
     if (revealHandledRef.current === idx) return;
     const alive = Object.values(room.players).filter((p) => p.isAlive);
-    const allAnswered = alive.length > 0 && alive.every((p) => p.currentAnswer !== null);
-    const timeUp = timeLimitSec > 0 && startedAtMs !== null && Date.now() - startedAtMs >= timeLimitSec * 1000;
+    const allAnswered =
+      alive.length > 0 &&
+      alive.every((p) => typeof p.currentAnswer === 'string' && p.currentAnswer.length > 0);
+    const timeUp =
+      timeLimitSec > 0 &&
+      startedAtMs !== null &&
+      Date.now() + serverOffsetMs - startedAtMs >= timeLimitSec * 1000;
     if (!allAnswered && !timeUp) {
       allAnsweredSinceRef.current = null;
       return;
@@ -542,7 +580,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     if (!db || !room || !roomId || reveal) return;
     if (!myPlayer?.isAlive) return;
     setMyAnswer(value);
-    const elapsed = startedAtMs ? Date.now() - startedAtMs : 0;
+    const elapsed = startedAtMs ? Math.max(0, Date.now() + serverOffsetMs - startedAtMs) : 0;
     try {
       await update(ref(db, `rooms/${roomId}`), {
         [`players/${uid}/currentAnswer`]: value,
