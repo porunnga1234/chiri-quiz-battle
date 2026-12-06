@@ -10,15 +10,36 @@ const KEYS = {
   reviewWords: 'chiri.reviewWords',
 } as const;
 
-const INITIAL_UNITS_VERSION = 3;
+const INITIAL_UNITS_VERSION = 4;
 
 // 解答照合で修正した問題。保存済みデータ内の旧版も初期データの最新版に置き換える。
 const CORRECTED_QUESTION_IDS = new Set([
+  'q25_01',
   'q25_02',
+  'q25_03',
+  'q25_05',
+  'q25_06',
+  'q25_07',
   'q25_08',
+  'q26_01',
   'q26_02',
   'q26_03',
+  'q26_04',
+  'q26_06',
+  'q26_07',
+  'q27_01',
+  'q27_02',
   'q27_03',
+  'q27_04',
+  'q27_05',
+  'q27_06',
+  'q27_07',
+  'q28_01',
+  'q28_02',
+  'q28_03',
+  'q28_04',
+  'q28_05',
+  'q28_06',
 ]);
 
 function read<T>(key: string, fallback: T): T {

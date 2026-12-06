@@ -30,6 +30,7 @@ import type { Question, Unit } from '../types';
 import { rtdb } from '../lib/firebase';
 import { makeRoomCode, shuffle } from '../lib/store';
 import OptionExplanations from './OptionExplanations';
+import QuestionChart from './QuestionChart';
 
 interface Props {
   units: Unit[];
@@ -683,6 +684,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
                   )}
                 </div>
                 <p className="font-bold leading-relaxed">{q.questionText}</p>
+                <QuestionChart chart={q.chart} />
                 {q.type === 'multiple_choice' ? (
                   <OptionExplanations question={q} displayOptions={q.options} selectedOptionId={mine?.playerOptionId ?? null} />
                 ) : (
@@ -771,6 +773,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
             )}
           </div>
           <p className="text-[17px] font-bold leading-relaxed">{currentQ.questionText}</p>
+          <QuestionChart chart={currentQ.chart} />
 
           {!isOrdering ? (
             <div className="mt-4 flex flex-col gap-2">

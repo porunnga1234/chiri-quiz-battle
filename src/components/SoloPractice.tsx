@@ -12,6 +12,7 @@ import {
 import type { OptionItem, Question, Unit } from '../types';
 import { shuffle } from '../lib/store';
 import OptionExplanations from './OptionExplanations';
+import QuestionChart from './QuestionChart';
 
 interface Props {
   unit: Unit;
@@ -169,6 +170,7 @@ export default function SoloPractice({ unit, onAnswer, onCompleteRun, onBack }: 
           {!isMc && <span className="text-xs text-sub">正しいと思う順にタップして番号を付けてください</span>}
         </div>
         <p className="text-[17px] font-bold leading-relaxed">{q.questionText}</p>
+        <QuestionChart chart={q.chart} />
         {q.imageUrl && (
           <img src={q.imageUrl} alt="" className="mt-3 max-h-64 rounded-card border border-cardline" />
         )}

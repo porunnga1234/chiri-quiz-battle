@@ -19,6 +19,7 @@ import {
 import type { BattleQuestionResult, Question, Unit } from '../types';
 import { makeRoomCode, shuffle } from '../lib/store';
 import OptionExplanations from './OptionExplanations';
+import QuestionChart from './QuestionChart';
 
 interface Props {
   units: Unit[];
@@ -441,6 +442,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
                 </span>
               </div>
               <p className="font-bold leading-relaxed">{r.question.questionText}</p>
+              <QuestionChart chart={r.question.chart} />
               {r.question.type === 'multiple_choice' ? (
                 <OptionExplanations
                   question={r.question}
@@ -522,6 +524,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
             {isOrdering && <span className="ml-2 text-xs text-sub">正しいと思う順にタップして「解答を確定」してください</span>}
           </div>
           <p className="text-[17px] font-bold leading-relaxed">{currentQ.questionText}</p>
+          <QuestionChart chart={currentQ.chart} />
 
           {!isOrdering ? (
             <div className="mt-4 flex flex-col gap-2">
