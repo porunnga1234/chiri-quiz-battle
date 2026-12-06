@@ -4,10 +4,13 @@ import { initialUnits } from '../data/initialUnits';
 const KEYS = {
   playerName: 'chiri.playerName',
   units: 'chiri.units',
+  initialUnitsVersion: 'chiri.initialUnitsVersion',
   progress: 'chiri.progress',
   badges: 'chiri.badges',
   reviewWords: 'chiri.reviewWords',
 } as const;
+
+const INITIAL_UNITS_VERSION = 2;
 
 function read<T>(key: string, fallback: T): T {
   try {
@@ -65,10 +68,29 @@ export const store = {
   getUnits(): Unit[] {
     const saved = read<Unit[] | null>(KEYS.units, null);
     if (saved && Array.isArray(saved) && saved.length > 0) {
-      const { units, changed } = repairQuestionTexts(saved);
+      const repaired = repairQuestionTexts(saved);
+      let units = repaired.units;
+      let changed = repaired.changed;
+
+      // 新しく追加された初期単元を、既存の保存データにも一度だけ取り込む。
+      // バージョンを記録することで、後から削除した単元が復活しないようにする。
+      const savedVersion = read<number>(KEYS.initialUnitsVersion, 0);
+      if (savedVersion < INITIAL_UNITS_VERSION) {
+        const savedUnitIds = new Set(units.map((unit) => unit.unitId));
+        const missingInitialUnits = initialUnits.filter(
+          (unit) => !savedUnitIds.has(unit.unitId),
+        );
+        if (missingInitialUnits.length > 0) {
+          units = [...units, ...missingInitialUnits];
+          changed = true;
+        }
+        write(KEYS.initialUnitsVersion, INITIAL_UNITS_VERSION);
+      }
+
       if (changed) write(KEYS.units, units);
       return units;
     }
+    write(KEYS.initialUnitsVersion, INITIAL_UNITS_VERSION);
     return initialUnits;
   },
   setUnits(units: Unit[]) {
