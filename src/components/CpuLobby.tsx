@@ -314,7 +314,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
 
   // カウントダウン
   useEffect(() => {
-    if (phase !== 'battle' || qPhase !== 'answering') return;
+    if (phase !== 'battle' || qPhase !== 'answering' || timeLimit === 0) return;
     const iv = window.setInterval(() => {
       const t = timeLeftRef.current - 0.1;
       if (t <= 0) {
@@ -334,7 +334,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
   // ボットの解答スケジュール
   useEffect(() => {
     if (phase !== 'battle' || qPhase !== 'answering' || !currentQ) return;
-    const delay = 2000 + Math.random() * Math.max(1500, (timeLimit - 4) * 1000);
+    const delay = 2000 + Math.random() * Math.max(1500, ((timeLimit || 20) - 4) * 1000);
     const id = window.setTimeout(() => {
       if (resolvedIdxRef.current === bIdx) return;
       const correct = Math.random() < bot.skill;
@@ -508,10 +508,10 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
             <div className="h-2.5 flex-1 rounded border border-cardline bg-paper">
               <div
                 className={`h-full rounded-sm ${timeLeft <= 5 ? 'bg-accent' : 'bg-primary'}`}
-                style={{ width: `${(timeLeft / timeLimit) * 100}%` }}
+                style={{ width: `${timeLimit === 0 ? 100 : (timeLeft / timeLimit) * 100}%` }}
               />
             </div>
-            <span className="w-14 text-right font-mono text-lg font-bold">{timeLeft.toFixed(1)}s</span>
+            <span className="w-14 text-right font-mono text-lg font-bold">{timeLimit === 0 ? '∞' : `${timeLeft.toFixed(1)}s`}</span>
           </div>
         </div>
 
@@ -805,10 +805,13 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
                   onChange={(e) => setTimeLimit(Number(e.target.value))}
                   className="w-full rounded-card border border-cardline bg-white px-2 py-2 font-mono text-sm font-bold outline-none focus:border-primary"
                 >
-                  <option value={10}>10秒</option>
+                  <option value={5}>5秒</option>
+              <option value={10}>10秒</option>
                   <option value={15}>15秒</option>
                   <option value={20}>20秒</option>
                   <option value={30}>30秒</option>
+              <option value={60}>60秒</option>
+              <option value={0}>無制限</option>
                 </select>
               </label>
               <label className="block">
@@ -865,7 +868,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
               対戦開始（テスト対戦）
             </button>
             <p className="mt-2 text-xs text-sub">
-              現在の設定: {rangeLabel(range)} ・ {count}問 ・ 1問{timeLimit}秒 ・ {RULE_LABELS[rule]} ・ 相手は
+              現在の設定: {rangeLabel(range)} ・ {count}問 ・ 1問{timeLimit === 0 ? '無制限' : `${timeLimit}秒`} ・ {RULE_LABELS[rule]} ・ 相手は
               {bot.name}（{bot.label}）
             </p>
           </div>

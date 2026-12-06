@@ -56,8 +56,11 @@ interface RoomPlayer {
 
 interface RoomSettings {
   unitId: string; // 'all' = 全範囲
-  questionCount: 5 | 10;
+  questionCount: number;
   rule: OnlineRule;
+  timeLimitSec?: number; // 0 = 無制限
+  speedBonus?: boolean;
+  includeOrdering?: boolean;
 }
 
 interface RoomData {
@@ -95,7 +98,7 @@ interface MyResult {
   points: number;
 }
 
-const QUESTION_TIME_MS = 15000;
+const DEFAULT_TIME_LIMIT_SEC = 15;
 const QUICK_PHRASES = [
   'よろしくお願いします',
   'もう1戦やりましょう',
@@ -122,7 +125,7 @@ function isCorrectAnswer(q: Question, answer: string | null): boolean {
   }
 }
 
-/** RTDB は配列や null 値を省略・オブジェクト化することがあるため正規化する */
+/** RTDB は配列をオブジェクトで返すことがあるため正規化する */
 function normalizeRoom(raw: Partial<RoomData> & { questionIds?: unknown }): RoomData {
   const q = raw.questionIds;
   const questionIds: string[] = Array.isArray(q)
@@ -130,33 +133,16 @@ function normalizeRoom(raw: Partial<RoomData> & { questionIds?: unknown }): Room
     : q && typeof q === 'object'
       ? (Object.values(q as Record<string, string>) ?? [])
       : [];
-  const players: Record<string, RoomPlayer> = {};
-  if (raw.players && typeof raw.players === 'object') {
-    for (const [pid, p] of Object.entries(raw.players)) {
-      if (!p || typeof p !== 'object') continue;
-      players[pid] = {
-        name: p.name ?? 'ゲスト',
-        badge: p.badge ?? '',
-        score: Number(p.score) || 0,
-        combo: Number(p.combo) || 0,
-        misses: Number(p.misses) || 0,
-        isAlive: p.isAlive !== false,
-        currentAnswer: typeof p.currentAnswer === 'string' ? p.currentAnswer : null,
-        answerTimeMs: typeof p.answerTimeMs === 'number' ? p.answerTimeMs : null,
-        isReady: p.isReady !== false,
-      };
-    }
-  }
   return {
     roomId: raw.roomId ?? '',
     hostId: raw.hostId ?? '',
     status: raw.status ?? 'waiting',
     isPublic: raw.isPublic ?? false,
-    settings: raw.settings ?? { unitId: 'all', questionCount: 5, rule: 'normal' },
+    settings: { unitId: 'all', questionCount: 5, rule: 'normal', timeLimitSec: DEFAULT_TIME_LIMIT_SEC, speedBonus: true, includeOrdering: true, ...(raw.settings ?? {}) },
     questionIds,
     currentQuestionIndex: raw.currentQuestionIndex ?? 0,
     questionStartedAt: raw.questionStartedAt ?? null,
-    players,
+    players: raw.players ?? {},
   };
 }
 
@@ -166,8 +152,11 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
 
   // 作成用設定
   const [range, setRange] = useState<string>('all');
-  const [count, setCount] = useState<5 | 10>(5);
+  const [count, setCount] = useState<number>(5);
   const [rule, setRule] = useState<OnlineRule>('normal');
+  const [timeLimit, setTimeLimit] = useState<number>(15);
+  const [speedBonus, setSpeedBonus] = useState(true);
+  const [includeOrdering, setIncludeOrdering] = useState(true);
   const [makePublic, setMakePublic] = useState(false);
   const [joinCode, setJoinCode] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -186,19 +175,10 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const [displayOptions, setDisplayOptions] = useState<Question['options']>([]);
   const [reveal, setReveal] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [myResults, setMyResults] = useState<Record<string, MyResult>>({});
 
   const revealHandledRef = useRef(-1);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!db) return;
-    return onValue(ref(db, '.info/serverTimeOffset'), (snap) => {
-      const val = snap.val();
-      if (typeof val === 'number') setServerOffsetMs(val);
-    });
-  }, [db]);
 
   const questionById = useMemo(() => {
     const map = new Map<string, Question>();
@@ -214,8 +194,8 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const currentQId = room && room.status !== 'waiting' ? room.questionIds[room.currentQuestionIndex] : undefined;
   const currentQ = currentQId ? questionById.get(currentQId) : undefined;
   const startedAtMs = room?.questionStartedAt ?? null;
-  const estimatedServerNow = nowMs + serverOffsetMs;
-  const timeLeft = startedAtMs ? Math.max(0, QUESTION_TIME_MS / 1000 - (estimatedServerNow - startedAtMs) / 1000) : 15;
+  const timeLimitSec = room?.settings.timeLimitSec ?? DEFAULT_TIME_LIMIT_SEC;
+  const timeLeft = timeLimitSec === 0 ? Infinity : startedAtMs ? Math.max(0, timeLimitSec - (nowMs - startedAtMs) / 1000) : timeLimitSec;
 
   /* ---------- 購読: 公開ルーム一覧 ---------- */
   useEffect(() => {
@@ -302,15 +282,12 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
 
   /* ---------- 正誤判定フェーズ（全員解答 or 時間切れ） ---------- */
   useEffect(() => {
-    if (!db || !room || room.status !== 'playing' || !roomId || reveal) return;
+    if (!db || !room || room.status !== 'playing' || !roomId) return;
     const idx = room.currentQuestionIndex;
     if (revealHandledRef.current === idx) return;
     const alive = Object.values(room.players).filter((p) => p.isAlive);
-    const allAnswered =
-      alive.length > 0 &&
-      alive.every((p) => typeof p.currentAnswer === 'string' && p.currentAnswer.length > 0);
-    const timeUp =
-      startedAtMs !== null && Date.now() + serverOffsetMs - startedAtMs >= QUESTION_TIME_MS;
+    const allAnswered = alive.length > 0 && alive.every((p) => p.currentAnswer !== null);
+    const timeUp = timeLimitSec > 0 && startedAtMs !== null && Date.now() - startedAtMs >= timeLimitSec * 1000;
     if (!allAnswered && !timeUp) return;
     revealHandledRef.current = idx;
     setReveal(true);
@@ -321,7 +298,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     const correct = mine.isAlive ? isCorrectAnswer(q, mine.currentAnswer) : false;
     let points = 0;
     if (correct) {
-      points = 100 + Math.max(0, Math.round((QUESTION_TIME_MS - (mine.answerTimeMs ?? QUESTION_TIME_MS)) / 100));
+      points = room.settings.speedBonus === false || timeLimitSec === 0 ? 100 : 100 + Math.max(0, Math.round((timeLimitSec * 1000 - (mine.answerTimeMs ?? timeLimitSec * 1000)) / 100));
       if (room.settings.rule === 'double_last' && idx === room.questionIds.length - 1) points *= 2;
     }
     const misses = mine.misses + (mine.isAlive && !correct ? 1 : 0);
@@ -420,7 +397,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
         hostId: uid,
         status: 'waiting' as RoomStatus,
         isPublic: makePublic,
-        settings: { unitId: range, questionCount: count, rule } as RoomSettings,
+        settings: { unitId: range, questionCount: count, rule, timeLimitSec: timeLimit, speedBonus, includeOrdering } as RoomSettings,
         questionIds: [] as string[],
         currentQuestionIndex: 0,
         questionStartedAt: null,
@@ -492,10 +469,12 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     if (!db || !room || !roomId || !isHost) return;
     const { settings } = room;
     const source = settings.unitId === 'all' ? units : units.filter((u) => u.unitId === settings.unitId);
-    let pool = shuffle(source.flatMap((u) => u.questions));
+    const filterPool = (qs: Question[]) =>
+      settings.includeOrdering === false ? qs.filter((q) => q.type === 'multiple_choice') : qs;
+    let pool = shuffle(filterPool(source.flatMap((u) => u.questions)));
     if (pool.length < settings.questionCount) {
       const rest = shuffle(
-        units.flatMap((u) => u.questions).filter((q) => !pool.some((p) => p.id === q.id)),
+        filterPool(units.flatMap((u) => u.questions).filter((q) => !pool.some((p) => p.id === q.id))),
       );
       pool = [...pool, ...rest];
     }
@@ -553,7 +532,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     if (!db || !room || !roomId || myAnswer !== null || reveal) return;
     if (!myPlayer?.isAlive) return;
     setMyAnswer(value);
-    const elapsed = startedAtMs ? Math.max(0, Date.now() + serverOffsetMs - startedAtMs) : 0;
+    const elapsed = startedAtMs ? Date.now() - startedAtMs : 0;
     try {
       await update(ref(db, `rooms/${roomId}`), {
         [`players/${uid}/currentAnswer`]: value,
@@ -779,10 +758,10 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
             <div className="h-2.5 flex-1 rounded border border-cardline bg-paper">
               <div
                 className={`h-full rounded-sm ${timeLeft <= 5 ? 'bg-accent' : 'bg-primary'}`}
-                style={{ width: `${(timeLeft / 15) * 100}%` }}
+                style={{ width: `${timeLeft === Infinity ? 100 : (timeLeft / (timeLimitSec || 15)) * 100}%` }}
               />
             </div>
-            <span className="w-14 text-right font-mono text-lg font-bold">{timeLeft.toFixed(1)}s</span>
+            <span className="w-14 text-right font-mono text-lg font-bold">{timeLeft === Infinity ? '∞' : `${timeLeft.toFixed(1)}s`}</span>
           </div>
         </div>
 
@@ -953,7 +932,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
               </div>
               <p className="mt-2 font-mono text-xs text-sub">
                 設定: {rangeLabelOf(room.settings.unitId)} ・ {room.settings.questionCount}問 ・{' '}
-                {RULE_LABELS[room.settings.rule]} ・ 1問15秒
+                {RULE_LABELS[room.settings.rule]} ・ 1問{room.settings.timeLimitSec === 0 ? '無制限' : `${room.settings.timeLimitSec ?? 15}秒`}
               </p>
               <h3 className="mb-2 mt-3 flex items-center gap-1.5 text-sm font-bold">
                 <Users size={15} strokeWidth={2} />
@@ -1043,11 +1022,13 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
             <span className="mb-1 block text-xs font-bold text-sub">問題数</span>
             <select
               value={count}
-              onChange={(e) => setCount(Number(e.target.value) as 5 | 10)}
+              onChange={(e) => setCount(Number(e.target.value))}
               className="w-full rounded-card border border-cardline bg-white px-2 py-2 font-mono text-sm font-bold outline-none focus:border-primary"
             >
               <option value={5}>5問</option>
               <option value={10}>10問</option>
+              <option value={15}>15問</option>
+              <option value={20}>20問</option>
             </select>
           </label>
           <label className="block">
@@ -1061,6 +1042,40 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
               <option value="double_last">最終問題2倍</option>
               <option value="survival">サバイバル（2ミス脱落）</option>
             </select>
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-bold text-sub">制限時間（1問）</span>
+            <select
+              value={timeLimit}
+              onChange={(e) => setTimeLimit(Number(e.target.value))}
+              className="w-full rounded-card border border-cardline bg-white px-2 py-2 font-mono text-sm font-bold outline-none focus:border-primary"
+            >
+              <option value={5}>5秒</option>
+              <option value={10}>10秒</option>
+              <option value={15}>15秒</option>
+              <option value={20}>20秒</option>
+              <option value={30}>30秒</option>
+              <option value={60}>60秒</option>
+              <option value={0}>無制限</option>
+            </select>
+          </label>
+          <label className="flex cursor-pointer items-end gap-2 pb-2 text-sm font-bold">
+            <input
+              type="checkbox"
+              checked={speedBonus}
+              onChange={(e) => setSpeedBonus(e.target.checked)}
+              className="h-4 w-4 accent-[#1B4332]"
+            />
+            早押しボーナスあり
+          </label>
+          <label className="flex cursor-pointer items-end gap-2 pb-2 text-sm font-bold">
+            <input
+              type="checkbox"
+              checked={includeOrdering}
+              onChange={(e) => setIncludeOrdering(e.target.checked)}
+              className="h-4 w-4 accent-[#1B4332]"
+            />
+            並び替え問題を含める
           </label>
           <label className="flex cursor-pointer items-end gap-2 pb-2 text-sm font-bold">
             <input
