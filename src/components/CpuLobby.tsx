@@ -318,10 +318,10 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
     const iv = window.setInterval(() => {
       const t = timeLeftRef.current - 0.1;
       if (t <= 0) {
+        // 時間切れでも自動では進まない。プレイヤーが選ぶまで待つ
         timeLeftRef.current = 0;
         setTimeLeft(0);
         window.clearInterval(iv);
-        resolveQuestion(true);
       } else {
         timeLeftRef.current = t;
         setTimeLeft(t);
