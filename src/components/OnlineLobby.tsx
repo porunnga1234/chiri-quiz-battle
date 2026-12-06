@@ -346,7 +346,13 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     const correct = mine.isAlive ? isCorrectAnswer(q, mine.currentAnswer) : false;
     let points = 0;
     if (correct) {
-      points = room.settings.speedBonus === false || timeLimitSec === 0 ? 100 : 100 + Math.max(0, Math.round((timeLimitSec * 1000 - (mine.answerTimeMs ?? timeLimitSec * 1000)) / 100));
+      if (room.settings.speedBonus === false) {
+        points = 100;
+      } else {
+        const refMs = timeLimitSec > 0 ? timeLimitSec * 1000 : 15000;
+        const elapsedMs = mine.answerTimeMs ?? refMs;
+        points = 100 + Math.max(0, Math.round((refMs - elapsedMs) / 100));
+      }
       if (room.settings.rule === 'double_last' && idx === room.questionIds.length - 1) points *= 2;
     }
     const misses = mine.misses + (mine.isAlive && !correct ? 1 : 0);

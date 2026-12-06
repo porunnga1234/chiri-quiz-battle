@@ -117,6 +117,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
   const botCorrectRef = useRef<boolean | null>(null);
   const playerTimeRef = useRef(0);
   const botTimeRef = useRef(0);
+  const qStartedAtRef = useRef(Date.now());
   const resolvedIdxRef = useRef(-1);
   const timeoutsRef = useRef<number[]>([]);
 
@@ -239,6 +240,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
   };
 
   const resetQuestionState = (q?: Question) => {
+    qStartedAtRef.current = Date.now();
     timeLeftRef.current = timeLimit;
     setTimeLeft(timeLimit);
     playerSelRef.current = null;
@@ -341,7 +343,10 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
       if (resolvedIdxRef.current === bIdx) return;
       const correct = Math.random() < bot.skill;
       botCorrectRef.current = correct;
-      botTimeRef.current = timeLeftRef.current;
+      botTimeRef.current =
+        timeLimit === 0
+          ? Math.max(0, 15 - (Date.now() - qStartedAtRef.current) / 1000)
+          : timeLeftRef.current;
       if (currentQ.type === 'multiple_choice') {
         const wrongOnes = currentQ.options.filter((o) => o.id !== currentQ.correctOptionId);
         const pick = correct
@@ -369,7 +374,10 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
     if (phase !== 'battle' || qPhase !== 'answering' || playerConfirmed || !currentQ || !playerSel) return;
     playerSelRef.current = playerSel;
     playerCorrectRef.current = playerSel === currentQ.correctOptionId;
-    playerTimeRef.current = timeLeftRef.current;
+    playerTimeRef.current =
+      timeLimit === 0
+        ? Math.max(0, 15 - (Date.now() - qStartedAtRef.current) / 1000)
+        : timeLeftRef.current;
     setPlayerConfirmed(true);
     maybeResolve();
   };
@@ -379,7 +387,10 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
     if (picks.length !== currentQ.options.length) return;
     playerSelRef.current = ORDER_SENTINEL;
     playerCorrectRef.current = picks.every((id, i) => id === currentQ.correctOrder?.[i]);
-    playerTimeRef.current = timeLeftRef.current;
+    playerTimeRef.current =
+      timeLimit === 0
+        ? Math.max(0, 15 - (Date.now() - qStartedAtRef.current) / 1000)
+        : timeLeftRef.current;
     setPlayerSel(ORDER_SENTINEL);
     setPlayerConfirmed(true);
     maybeResolve();
