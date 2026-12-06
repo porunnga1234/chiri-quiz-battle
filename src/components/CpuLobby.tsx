@@ -99,6 +99,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
   const [qPhase, setQPhase] = useState<'answering' | 'reveal'>('answering');
   const [timeLeft, setTimeLeft] = useState(timeLimit);
   const [playerSel, setPlayerSel] = useState<string | null>(null);
+  const [playerConfirmed, setPlayerConfirmed] = useState(false);
   const [botSel, setBotSel] = useState<string | null>(null);
   const [picks, setPicks] = useState<string[]>([]);
   const [displayOptions, setDisplayOptions] = useState<Question['options']>([]);
@@ -245,6 +246,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
     playerCorrectRef.current = null;
     botCorrectRef.current = null;
     setPlayerSel(null);
+    setPlayerConfirmed(false);
     setBotSel(null);
     setPicks([]);
     setDisplayOptions(q ? shuffle(q.options) : []);
@@ -358,11 +360,17 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
   }, [phase, qPhase, bIdx]);
 
   const choose = (optionId: string) => {
-    if (phase !== 'battle' || qPhase !== 'answering' || playerSelRef.current || !currentQ) return;
-    playerSelRef.current = optionId;
-    playerCorrectRef.current = optionId === currentQ.correctOptionId;
-    playerTimeRef.current = timeLeftRef.current;
+    // 選択は確定前なら何度でも変更できる
+    if (phase !== 'battle' || qPhase !== 'answering' || playerConfirmed || !currentQ) return;
     setPlayerSel(optionId);
+  };
+
+  const confirmChoice = () => {
+    if (phase !== 'battle' || qPhase !== 'answering' || playerConfirmed || !currentQ || !playerSel) return;
+    playerSelRef.current = playerSel;
+    playerCorrectRef.current = playerSel === currentQ.correctOptionId;
+    playerTimeRef.current = timeLeftRef.current;
+    setPlayerConfirmed(true);
     maybeResolve();
   };
 
@@ -373,6 +381,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
     playerCorrectRef.current = picks.every((id, i) => id === currentQ.correctOrder?.[i]);
     playerTimeRef.current = timeLeftRef.current;
     setPlayerSel(ORDER_SENTINEL);
+    setPlayerConfirmed(true);
     maybeResolve();
   };
 
@@ -536,7 +545,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
                 return (
                   <button
                     key={opt.id}
-                    disabled={qPhase !== 'answering' || playerSel !== null}
+                    disabled={qPhase !== 'answering' || playerConfirmed}
                     onClick={() => choose(opt.id)}
                     className={`flex items-start gap-3 rounded-card border p-3 text-left ${
                       reveal && isCorrect
@@ -577,7 +586,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
                 return (
                   <button
                     key={opt.id}
-                    disabled={qPhase !== 'answering' || playerSel !== null}
+                    disabled={qPhase !== 'answering' || playerConfirmed}
                     onClick={() =>
                       setPicks((prev) =>
                         prev.includes(opt.id) ? prev.filter((id) => id !== opt.id) : [...prev, opt.id],
@@ -598,7 +607,7 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
                   </button>
                 );
               })}
-              {qPhase === 'answering' && playerSel === null && (
+              {qPhase === 'answering' && !playerConfirmed && (
                 <button
                   onClick={confirmOrdering}
                   disabled={picks.length !== currentQ.options.length}
@@ -610,8 +619,17 @@ export default function CpuLobby({ units, playerName, onBack }: Props) {
             </div>
           )}
 
+          {!isOrdering && qPhase === 'answering' && !playerConfirmed && (
+            <button
+              onClick={confirmChoice}
+              disabled={!playerSel}
+              className="btn-solid mt-3 w-full bg-primary py-2.5 font-bold text-white hover:bg-primaryhover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              解答を確定
+            </button>
+          )}
           <div className="mt-3 flex items-center justify-between font-mono text-xs text-sub">
-            <span>{playerSel ? 'あなたの解答: 確定済み' : '解答を選んでください'}</span>
+            <span>{playerConfirmed ? 'あなたの解答: 確定済み' : playerSel ? '選択中（確定前なら変更できます）' : '解答を選んでください'}</span>
             <span>{botSel ? `${bot.name}: 解答済み` : `${bot.name}: 考え中...`}</span>
           </div>
           {qPhase === 'reveal' && (

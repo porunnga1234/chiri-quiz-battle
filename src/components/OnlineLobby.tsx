@@ -178,6 +178,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   const [myResults, setMyResults] = useState<Record<string, MyResult>>({});
 
   const revealHandledRef = useRef(-1);
+  const allAnsweredSinceRef = useRef<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const questionById = useMemo(() => {
@@ -269,6 +270,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     setPicks([]);
     setReveal(false);
     revealHandledRef.current = -1;
+    allAnsweredSinceRef.current = null;
     if (currentQ) setDisplayOptions(shuffle(currentQ.options));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentQId, room?.status]);
@@ -288,7 +290,15 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
     const alive = Object.values(room.players).filter((p) => p.isAlive);
     const allAnswered = alive.length > 0 && alive.every((p) => p.currentAnswer !== null);
     const timeUp = timeLimitSec > 0 && startedAtMs !== null && Date.now() - startedAtMs >= timeLimitSec * 1000;
-    if (!allAnswered && !timeUp) return;
+    if (!allAnswered && !timeUp) {
+      allAnsweredSinceRef.current = null;
+      return;
+    }
+    if (allAnswered && !timeUp) {
+      // 全員解答後も3秒間は選択を変更できる
+      if (allAnsweredSinceRef.current === null) allAnsweredSinceRef.current = Date.now();
+      if (Date.now() - allAnsweredSinceRef.current < 3000) return;
+    }
     revealHandledRef.current = idx;
     setReveal(true);
 
@@ -529,7 +539,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
   };
 
   const answerCurrent = async (value: string) => {
-    if (!db || !room || !roomId || myAnswer !== null || reveal) return;
+    if (!db || !room || !roomId || reveal) return;
     if (!myPlayer?.isAlive) return;
     setMyAnswer(value);
     const elapsed = startedAtMs ? Date.now() - startedAtMs : 0;
@@ -789,7 +799,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
                 return (
                   <button
                     key={opt.id}
-                    disabled={myAnswer !== null || reveal || !myPlayer?.isAlive}
+                    disabled={reveal || !myPlayer?.isAlive}
                     onClick={() => void answerCurrent(opt.id)}
                     className={`flex items-start gap-3 rounded-card border p-3 text-left ${
                       reveal && isCorrect
@@ -824,7 +834,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
                 return (
                   <button
                     key={opt.id}
-                    disabled={myAnswer !== null || reveal || !myPlayer?.isAlive}
+                    disabled={reveal || !myPlayer?.isAlive}
                     onClick={() =>
                       setPicks((prev) =>
                         prev.includes(opt.id) ? prev.filter((id) => id !== opt.id) : [...prev, opt.id],
@@ -845,7 +855,7 @@ export default function OnlineLobby({ units, playerName, uid, onBack }: Props) {
                   </button>
                 );
               })}
-              {myAnswer === null && !reveal && myPlayer?.isAlive && (
+              {!reveal && myPlayer?.isAlive && (
                 <button
                   onClick={() => void answerCurrent(JSON.stringify(picks))}
                   disabled={picks.length !== currentQ.options.length}
